@@ -487,3 +487,15 @@ st.caption(
     "Paper trades are long-only, use public market prices, and are stored only for the current app session. "
     "Auto mode runs only when you press Run scan; it is not 24/7. They are not exchange orders and do not include trading fees, slippage or tax."
 )
+
+st.subheader("🤖 GROKNEXA Auto Scan Report")
+
+try:
+    report_url = "https://raw.githubusercontent.com/herry1432/groknexa-ai-trader/main/latest_scan.json"
+    response = requests.get(report_url, timeout=15)
+    response.raise_for_status()
+    scan_data = response.json()
+    st.json(scan_data)
+
+except Exception:
+    st.warning("Latest scan report is not available yet.")
