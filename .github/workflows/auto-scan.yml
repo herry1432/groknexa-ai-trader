@@ -1,0 +1,34 @@
+
+name: GROKNEXA Auto Scanner
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install requests
+        run: pip install requests
+
+      - name: Run market scanner
+        run: python auto_scan.py
+
+      - name: Save scan result
+        uses: actions/upload-artifact@v4
+        with:
+          name: groknexa-latest-scan
+          path: latest_scan.json
