@@ -1,63 +1,63 @@
 {
   "scanner": "GROKNEXA AI TRADER scheduled research scan",
-  "scanned_at": "2026-11-30 10:35:04 UTC",
+  "scanned_at": "2026-11-30 23:40:42 UTC",
   "interval": "15m",
   "mode": "RESEARCH_ONLY",
   "real_exchange_orders": false,
   "results": [
     {
       "symbol": "BTCUSDT",
-      "price": 59618.45,
+      "price": 59750.78,
       "signal": "WAIT",
-      "rsi": 35.52,
-      "trend": "Not bullish",
+      "rsi": 82.16,
+      "trend": "Bullish",
       "risk": "CAUTION",
-      "reason": "EMA trend not up; RSI 35.5; volume below average"
+      "reason": "EMA trend up; RSI 82.2; volume below average"
     },
     {
       "symbol": "ETHUSDT",
-      "price": 1662.74,
+      "price": 1667.92,
       "signal": "WAIT",
-      "rsi": 38.34,
-      "trend": "Not bullish",
+      "rsi": 82.17,
+      "trend": "Bullish",
       "risk": "CAUTION",
-      "reason": "EMA trend not up; RSI 38.3; volume below average"
+      "reason": "EMA trend up; RSI 82.2; volume below average"
     },
     {
       "symbol": "BNBUSDT",
-      "price": 553.36,
+      "price": 555.2,
       "signal": "WAIT",
-      "rsi": 35.97,
-      "trend": "Not bullish",
-      "risk": "CAUTION",
-      "reason": "EMA trend not up; RSI 36.0; volume below average"
+      "rsi": 76.51,
+      "trend": "Bullish",
+      "risk": "PASS",
+      "reason": "EMA trend up; RSI 76.5; volume above average"
     },
     {
       "symbol": "SOLUSDT",
-      "price": 71.5,
+      "price": 72.79,
       "signal": "WAIT",
-      "rsi": 33.7,
-      "trend": "Not bullish",
-      "risk": "CAUTION",
-      "reason": "EMA trend not up; RSI 33.7; volume below average"
+      "rsi": 87.62,
+      "trend": "Bullish",
+      "risk": "PASS",
+      "reason": "EMA trend up; RSI 87.6; volume above average"
     },
     {
       "symbol": "XRPUSDT",
-      "price": 0.9399,
+      "price": 0.9448,
       "signal": "WAIT",
-      "rsi": 35.07,
-      "trend": "Not bullish",
+      "rsi": 74.01,
+      "trend": "Bullish",
       "risk": "CAUTION",
-      "reason": "EMA trend not up; RSI 35.1; volume below average"
+      "reason": "EMA trend up; RSI 74.0; volume below average"
     },
     {
       "symbol": "DOGEUSDT",
-      "price": 0.05821,
+      "price": 0.05962,
       "signal": "WAIT",
-      "rsi": 56.55,
+      "rsi": 82.85,
       "trend": "Bullish",
-      "risk": "CAUTION",
-      "reason": "EMA trend up; RSI 56.5; volume below average"
+      "risk": "PASS",
+      "reason": "EMA trend up; RSI 82.8; volume above average"
     }
   ]
 }
