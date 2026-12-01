@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import pandas as pd
 import requests
 import streamlit as st
-
+import os
 BASE_URL = "https://data-api.binance.vision"
 WATCHLIST = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"]
 STARTING_BALANCE = 1000.0
