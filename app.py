@@ -41,6 +41,79 @@ for key, value in defaults.items():
         st.session_state[key] = value.copy() if isinstance(value, list) else value
 
 
+# Secure, server-side Supabase persistence.
+# Keep SUPABASE_SERVICE_ROLE_KEY only in Streamlit Cloud Secrets; never in source code.
+supabase_client = None
+supabase_error = None
+try:
+    from supabase import create_client
+
+    supabase_url = st.secrets.get("SUPABASE_URL", os.getenv("SUPABASE_URL"))
+    supabase_service_key = st.secrets.get(
+        "SUPABASE_SERVICE_ROLE_KEY", os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    )
+    if supabase_url and supabase_service_key:
+        supabase_client = create_client(supabase_url, supabase_service_key)
+except Exception as error:
+    supabase_error = str(error)
+
+
+def persist_closed_trade(trade):
+    """Save one closed paper trade to Supabase without exposing credentials."""
+    if supabase_client is None:
+        return False
+    try:
+        row = {
+            "symbol": str(trade.get("symbol", "")),
+            "side": str(trade.get("side", "LONG")),
+            "entry_price": float(trade.get("entry_price", 0)),
+            "exit_price": float(trade.get("exit_price", 0)),
+            "quantity": float(trade.get("quantity", 0)),
+            "pnl": float(trade.get("pnl_usdt", 0)),
+            "status": "CLOSED",
+            "exit_reason": str(trade.get("exit_reason", "")),
+            "opened_at": trade.get("opened_at"),
+            "closed_at": trade.get("closed_at"),
+        }
+        supabase_client.table("trade_history").insert(row).execute()
+        return True
+    except Exception as error:
+        st.warning(f"Supabase save failed. This trade remains in this app session. Details: {error}")
+        return False
+
+
+# Load saved history once per app session. RLS remains enabled on the database table.
+if "supabase_history_loaded" not in st.session_state:
+    st.session_state.supabase_history_loaded = True
+    if supabase_client is not None:
+        try:
+            response = (
+                supabase_client.table("trade_history")
+                .select("*")
+                .order("id", desc=True)
+                .limit(500)
+                .execute()
+            )
+            saved_rows = response.data or []
+            loaded_trades = []
+            for row in saved_rows:
+                loaded_trades.append({
+                    "trade_id": row.get("id"),
+                    "symbol": row.get("symbol"),
+                    "side": row.get("side") or "LONG",
+                    "entry_price": float(row.get("entry_price") or 0),
+                    "exit_price": float(row.get("exit_price") or 0),
+                    "quantity": float(row.get("quantity") or 0),
+                    "pnl_usdt": float(row.get("pnl") or 0),
+                    "exit_reason": row.get("exit_reason") or "",
+                    "opened_at": row.get("opened_at") or "",
+                    "closed_at": row.get("closed_at") or "",
+                })
+            st.session_state.closed_trades = loaded_trades
+        except Exception as error:
+            supabase_error = str(error)
+
+
 @st.cache_data(ttl=30, show_spinner=False)
 def get_ticker_data():
     response = requests.get(f"{BASE_URL}/api/v3/ticker/24hr", timeout=15)
@@ -160,6 +233,7 @@ if market_ok:
                 "exit_reason": exit_reason,
                 "closed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
             })
+            persist_closed_trade(st.session_state.closed_trades[-1])
         else:
             still_open.append(position)
     st.session_state.open_positions = still_open
@@ -463,6 +537,7 @@ if st.session_state.open_positions:
             "exit_reason": "MANUAL CLOSE",
             "closed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         })
+        persist_closed_trade(st.session_state.closed_trades[-1])
         st.session_state.open_positions = [
             p for p in st.session_state.open_positions if p["trade_id"] != selected_trade_id
         ]
@@ -472,6 +547,13 @@ else:
     st.info("No open paper positions.")
 
 st.subheader("Closed trade history")
+if supabase_client is None:
+    st.info(
+        "Database saving is not active yet. Add SUPABASE_SERVICE_ROLE_KEY to Streamlit Cloud Secrets "
+        "to enable permanent trade history. Do not put this key in GitHub code or share it."
+    )
+elif supabase_error:
+    st.warning(f"Supabase connection issue: {supabase_error}")
 if st.session_state.closed_trades:
     history = pd.DataFrame(st.session_state.closed_trades)
     display_columns = [
@@ -484,7 +566,7 @@ else:
 
 st.caption(
     "Important: Educational simulator only. Signals can be wrong; no guaranteed returns. "
-    "Paper trades are long-only, use public market prices, and are stored only for the current app session. "
+    "Paper trades are long-only and use public market prices. Closed trade history is saved to Supabase when secure database credentials are configured. "
     "Auto mode runs only when you press Run scan; it is not 24/7. They are not exchange orders and do not include trading fees, slippage or tax."
 )
 
