@@ -113,7 +113,28 @@ def persist_closed_trade(trade):
     except Exception as error:
         st.warning(f"Supabase save failed. This trade remains in this app session. Details: {error}")
         return False
+def save_paper_account_state():
+    if supabase_client is None:
+        return False
 
+    try:
+        account = {
+            "id": 1,
+            "cash_balance": st.session_state.cash_balance,
+            "open_positions": st.session_state.open_positions,
+            "next_trade_id": st.session_state.next_trade_id,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        supabase_client.table("paper_account_state").upsert(
+            account, on_conflict="id"
+        ).execute()
+
+        return True
+
+    except Exception as error:
+        st.warning(f"Paper account save issue: {error}")
+        return False
 
 # Load saved history once per app session. RLS remains enabled on the database table.
 if "supabase_history_loaded" not in st.session_state:
