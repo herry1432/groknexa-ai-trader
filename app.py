@@ -136,6 +136,59 @@ def persist_closed_trade(trade):
         return False
 
 
+def process_sl_tp_exits(prices):
+    """Close triggered paper positions once, using the latest scan prices."""
+    remaining = []
+    closed_now = []
+    for position in st.session_state.open_positions:
+        symbol = position.get("symbol")
+        price = prices.get(symbol)
+        if price is None or price <= 0:
+            remaining.append(position)
+            continue
+
+        entry = float(position.get("entry_price") or 0)
+        quantity = float(position.get("quantity") or 0)
+        if entry <= 0 or quantity <= 0:
+            remaining.append(position)
+            continue
+
+        # Older positions without stored levels receive the configured defaults.
+        stop_price = float(position.get("stop_loss") or entry * (1 - AUTO_STOP_LOSS_PERCENT / 100))
+        target_price = float(position.get("take_profit") or entry * (1 + AUTO_TAKE_PROFIT_PERCENT / 100))
+        position["stop_loss"] = stop_price
+        position["take_profit"] = target_price
+        position["mark_price"] = float(price)
+
+        reason = None
+        if float(price) <= stop_price:
+            reason = "STOP LOSS"
+        elif float(price) >= target_price:
+            reason = "TAKE PROFIT"
+
+        if reason is None:
+            remaining.append(position)
+            continue
+
+        pnl = (float(price) - entry) * quantity
+        closed_trade = {
+            **position,
+            "exit_price": float(price),
+            "pnl_usdt": pnl,
+            "exit_reason": reason,
+            "closed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        }
+        st.session_state.cash_balance += quantity * float(price)
+        st.session_state.closed_trades.append(closed_trade)
+        persist_closed_trade(closed_trade)
+        closed_now.append(f"{symbol}: {reason} ({pnl:+.2f} USDT)")
+
+    st.session_state.open_positions = remaining
+    if closed_now:
+        save_paper_account_state()
+    return closed_now
+
+
 load_paper_account_state()
 
 if not st.session_state.supabase_history_loaded:
@@ -262,41 +315,7 @@ except Exception as error:
     st.warning(f"Market data is temporarily unavailable: {error}")
 
 
-# Automatic stop-loss and take-profit processing.
-if market_ok:
-    still_open = []
-    account_changed_by_exit = False
-    for position in st.session_state.open_positions:
-        current_price = current_prices.get(position["symbol"])
-        if current_price is None:
-            still_open.append(position)
-            continue
-        position["mark_price"] = current_price
-        exit_reason = None
-        if current_price <= position["stop_loss"]:
-            exit_reason = "STOP LOSS"
-        elif current_price >= position["take_profit"]:
-            exit_reason = "TAKE PROFIT"
-        if exit_reason:
-            pnl = (current_price - position["entry_price"]) * position["quantity"]
-            proceeds = position["quantity"] * current_price
-            st.session_state.cash_balance += proceeds
-            closed_trade = {
-                **position,
-                "exit_price": current_price,
-                "pnl_usdt": pnl,
-                "exit_reason": exit_reason,
-                "closed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-            }
-            st.session_state.closed_trades.append(closed_trade)
-            persist_closed_trade(closed_trade)
-            account_changed_by_exit = True
-        else:
-            still_open.append(position)
-    st.session_state.open_positions = still_open
-    if account_changed_by_exit:
-        save_paper_account_state()
-
+# SL/TP exits are evaluated against freshly fetched prices when Run scan is pressed.
 
 # Account metrics
 open_market_value = sum(
@@ -406,6 +425,28 @@ with right:
     st.caption("Scans six selected USDT spot pairs using 15-minute candles. BUY WATCH is a research signal, not a recommendation.")
 
 if run_scan:
+    # Bypass the 30-second market-data cache so SL/TP use a fresh ticker snapshot.
+    try:
+        get_ticker_data.clear()
+        fresh_tickers = get_ticker_data()
+        fresh_map = dict(zip(fresh_tickers["symbol"], fresh_tickers["lastPrice"]))
+        fresh_prices = {
+            symbol: float(fresh_map[symbol])
+            for symbol in WATCHLIST
+            if symbol in fresh_map and pd.notna(fresh_map[symbol])
+        }
+        if fresh_prices:
+            current_prices.update(fresh_prices)
+            triggered_exits = process_sl_tp_exits(fresh_prices)
+            if triggered_exits:
+                st.success("Automatic paper exits: " + " | ".join(triggered_exits))
+            else:
+                st.info("SL/TP check complete: no open position reached its exit price in this scan.")
+        else:
+            st.warning("Fresh ticker prices unavailable; SL/TP check was skipped safely.")
+    except Exception as price_error:
+        st.warning(f"Fresh price check failed; no automatic exits were processed: {price_error}")
+
     results = []
     progress = st.progress(0)
     status = st.empty()
