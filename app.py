@@ -56,7 +56,40 @@ try:
         supabase_client = create_client(supabase_url, supabase_service_key)
 except Exception as error:
     supabase_error = str(error)
+def load_paper_account_state():
+    if supabase_client is None:
+        return
 
+    try:
+        response = (
+            supabase_client.table("paper_account_state")
+            .select("*")
+            .eq("id", 1)
+            .limit(1)
+            .execute()
+        )
+
+        rows = response.data or []
+
+        if rows:
+            account = rows[0]
+            st.session_state.cash_balance = float(account["cash_balance"])
+            st.session_state.open_positions = account["open_positions"] or []
+            st.session_state.next_trade_id = int(account["next_trade_id"])
+        else:
+            account = {
+                "id": 1,
+                "cash_balance": st.session_state.cash_balance,
+                "open_positions": st.session_state.open_positions,
+                "next_trade_id": st.session_state.next_trade_id,
+            }
+            supabase_client.table("paper_account_state").insert(account).execute()
+
+    except Exception as error:
+        st.warning(f"Paper account loading issue: {error}")
+
+
+load_paper_account_state()
 
 def persist_closed_trade(trade):
     """Save one closed paper trade to Supabase without exposing credentials."""
