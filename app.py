@@ -5,6 +5,7 @@ import pandas as pd
 import requests
 import streamlit as st
 import os
+
 BASE_URL = "https://data-api.binance.vision"
 WATCHLIST = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"]
 STARTING_BALANCE = 1000.0
@@ -56,7 +57,10 @@ try:
         supabase_client = create_client(supabase_url, supabase_service_key)
 except Exception as error:
     supabase_error = str(error)
+
+
 def load_paper_account_state():
+    """Load the single saved paper account from Supabase."""
     if supabase_client is None:
         return
 
@@ -68,7 +72,6 @@ def load_paper_account_state():
             .limit(1)
             .execute()
         )
-
         rows = response.data or []
 
         if rows:
@@ -89,7 +92,31 @@ def load_paper_account_state():
         st.warning(f"Paper account loading issue: {error}")
 
 
+def save_paper_account_state():
+    """Save paper cash, open positions and next trade ID to Supabase."""
+    if supabase_client is None:
+        return False
+
+    try:
+        account = {
+            "id": 1,
+            "cash_balance": float(st.session_state.cash_balance),
+            "open_positions": st.session_state.open_positions,
+            "next_trade_id": int(st.session_state.next_trade_id),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        supabase_client.table("paper_account_state").upsert(
+            account, on_conflict="id"
+        ).execute()
+        return True
+
+    except Exception as error:
+        st.warning(f"Paper account save issue: {error}")
+        return False
+
+
 load_paper_account_state()
+
 
 def persist_closed_trade(trade):
     """Save one closed paper trade to Supabase without exposing credentials."""
@@ -113,28 +140,7 @@ def persist_closed_trade(trade):
     except Exception as error:
         st.warning(f"Supabase save failed. This trade remains in this app session. Details: {error}")
         return False
-def save_paper_account_state():
-    if supabase_client is None:
-        return False
 
-    try:
-        account = {
-            "id": 1,
-            "cash_balance": st.session_state.cash_balance,
-            "open_positions": st.session_state.open_positions,
-            "next_trade_id": st.session_state.next_trade_id,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
-
-        supabase_client.table("paper_account_state").upsert(
-            account, on_conflict="id"
-        ).execute()
-
-        return True
-
-    except Exception as error:
-        st.warning(f"Paper account save issue: {error}")
-        return False
 
 # Load saved history once per app session. RLS remains enabled on the database table.
 if "supabase_history_loaded" not in st.session_state:
@@ -260,9 +266,11 @@ except Exception as error:
     market_ok = False
     st.warning(f"Market data is temporarily unavailable: {error}")
 
+
 # Process stop-loss / take-profit exits using the latest available ticker prices.
 if market_ok:
     still_open = []
+    account_changed_by_exit = False
     for position in st.session_state.open_positions:
         current_price = current_prices.get(position["symbol"])
         if current_price is None:
@@ -288,9 +296,13 @@ if market_ok:
                 "closed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
             })
             persist_closed_trade(st.session_state.closed_trades[-1])
+            account_changed_by_exit = True
         else:
             still_open.append(position)
     st.session_state.open_positions = still_open
+    if account_changed_by_exit:
+        save_paper_account_state()
+
 
 # Account metrics
 open_market_value = sum(
@@ -366,6 +378,7 @@ for index, (name, description) in enumerate(agent_info):
             unsafe_allow_html=True,
         )
 
+
 # Auto-test controls and safety status
 st.divider()
 st.header("🛡️ Auto Test & Safety Controls")
@@ -383,6 +396,7 @@ if daily_loss_locked:
     st.error("DAILY LOSS LIMIT REACHED — all new paper trades are locked until the next UTC day.")
 else:
     st.success("Safety checks active. Real exchange orders are disabled.")
+
 
 # Scanner
 st.subheader("Run the agents")
@@ -471,6 +485,10 @@ if run_scan:
                 st.session_state.next_trade_id += 1
                 current_equity -= 0  # equity is unchanged by opening a position
                 auto_opened.append(item["symbol"])
+
+        if auto_opened:
+            save_paper_account_state()
+
     if st.session_state.auto_trading_enabled:
         status.success(
             "Scan completed. Auto paper trades opened: " + (", ".join(auto_opened) if auto_opened else "none")
@@ -489,6 +507,7 @@ if st.session_state.scan_history:
         st.info("No BUY WATCH setup found in the latest scan. The bot stayed out.")
 else:
     st.info("Press Run scan to start the six market-analysis checks.")
+
 
 # Paper trading controls
 st.divider()
@@ -548,10 +567,12 @@ else:
                 st.session_state.cash_balance -= notional
                 st.session_state.open_positions.append(trade)
                 st.session_state.next_trade_id += 1
+                save_paper_account_state()
                 st.success(
                     f"Paper position opened: {selected_symbol} at {entry:.8g} USDT. "
                     f"Position size: ${notional:,.2f}; estimated risk budget: ${risk_budget:,.2f}."
                 )
+
 
 # Open positions and manual close
 st.subheader("Open paper positions")
@@ -595,10 +616,12 @@ if st.session_state.open_positions:
         st.session_state.open_positions = [
             p for p in st.session_state.open_positions if p["trade_id"] != selected_trade_id
         ]
+        save_paper_account_state()
         st.success(f"Paper position closed. P&L: {pnl:+.2f} USDT")
         st.rerun()
 else:
     st.info("No open paper positions.")
+
 
 st.subheader("Closed trade history")
 if supabase_client is None:
