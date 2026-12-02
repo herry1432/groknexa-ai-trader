@@ -1,14 +1,19 @@
 import time
+import os
 from datetime import datetime, timezone
 
 import pandas as pd
 import requests
 import streamlit as st
-import os
 
 BASE_URL = "https://data-api.binance.vision"
 WATCHLIST = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"]
 STARTING_BALANCE = 1000.0
+MAX_OPEN_POSITIONS = 2
+MAX_RISK_PER_TRADE_PERCENT = 1.0
+DAILY_LOSS_LIMIT_PERCENT = 3.0
+AUTO_STOP_LOSS_PERCENT = 2.0
+AUTO_TAKE_PROFIT_PERCENT = 4.0
 
 st.set_page_config(page_title="GROKNEXA AI TRADER", page_icon="📈", layout="wide")
 st.markdown("""
@@ -24,7 +29,6 @@ st.markdown("""
 st.title("🟢 GROKNEXA AI TRADER")
 st.caption("Multi-agent crypto research dashboard · PAPER TRADING ONLY · No exchange account or API key required")
 
-# Session state: paper trades remain available while this app session is active.
 defaults = {
     "scan_history": [],
     "last_scan": None,
@@ -36,14 +40,14 @@ defaults = {
     "auto_trading_enabled": False,
     "daily_date": None,
     "daily_start_equity": None,
+    "paper_account_loaded": False,
+    "supabase_history_loaded": False,
 }
 for key, value in defaults.items():
     if key not in st.session_state:
         st.session_state[key] = value.copy() if isinstance(value, list) else value
 
-
-# Secure, server-side Supabase persistence.
-# Keep SUPABASE_SERVICE_ROLE_KEY only in Streamlit Cloud Secrets; never in source code.
+# Secure server-side Supabase persistence. Never put credentials in this file.
 supabase_client = None
 supabase_error = None
 try:
@@ -59,44 +63,10 @@ except Exception as error:
     supabase_error = str(error)
 
 
-def load_paper_account_state():
-    """Load the single saved paper account from Supabase."""
-    if supabase_client is None:
-        return
-
-    try:
-        response = (
-            supabase_client.table("paper_account_state")
-            .select("*")
-            .eq("id", 1)
-            .limit(1)
-            .execute()
-        )
-        rows = response.data or []
-
-        if rows:
-            account = rows[0]
-            st.session_state.cash_balance = float(account["cash_balance"])
-            st.session_state.open_positions = account["open_positions"] or []
-            st.session_state.next_trade_id = int(account["next_trade_id"])
-        else:
-            account = {
-                "id": 1,
-                "cash_balance": st.session_state.cash_balance,
-                "open_positions": st.session_state.open_positions,
-                "next_trade_id": st.session_state.next_trade_id,
-            }
-            supabase_client.table("paper_account_state").insert(account).execute()
-
-    except Exception as error:
-        st.warning(f"Paper account loading issue: {error}")
-
-
 def save_paper_account_state():
-    """Save paper cash, open positions and next trade ID to Supabase."""
+    """Persist paper cash, open positions and next trade ID."""
     if supabase_client is None:
         return False
-
     try:
         account = {
             "id": 1,
@@ -109,17 +79,41 @@ def save_paper_account_state():
             account, on_conflict="id"
         ).execute()
         return True
-
     except Exception as error:
         st.warning(f"Paper account save issue: {error}")
         return False
 
 
-load_paper_account_state()
+def load_paper_account_state():
+    """Load the saved paper account once per browser app session."""
+    if st.session_state.paper_account_loaded:
+        return
+    if supabase_client is None:
+        st.session_state.paper_account_loaded = True
+        return
+    try:
+        response = (
+            supabase_client.table("paper_account_state")
+            .select("*")
+            .eq("id", 1)
+            .limit(1)
+            .execute()
+        )
+        rows = response.data or []
+        if rows:
+            account = rows[0]
+            st.session_state.cash_balance = float(account["cash_balance"])
+            st.session_state.open_positions = account["open_positions"] or []
+            st.session_state.next_trade_id = int(account["next_trade_id"])
+        else:
+            save_paper_account_state()
+        st.session_state.paper_account_loaded = True
+    except Exception as error:
+        st.warning(f"Paper account loading issue: {error}")
 
 
 def persist_closed_trade(trade):
-    """Save one closed paper trade to Supabase without exposing credentials."""
+    """Save one closed paper trade to Supabase."""
     if supabase_client is None:
         return False
     try:
@@ -138,12 +132,13 @@ def persist_closed_trade(trade):
         supabase_client.table("trade_history").insert(row).execute()
         return True
     except Exception as error:
-        st.warning(f"Supabase save failed. This trade remains in this app session. Details: {error}")
+        st.warning(f"Supabase save failed. Trade remains in this app session. Details: {error}")
         return False
 
 
-# Load saved history once per app session. RLS remains enabled on the database table.
-if "supabase_history_loaded" not in st.session_state:
+load_paper_account_state()
+
+if not st.session_state.supabase_history_loaded:
     st.session_state.supabase_history_loaded = True
     if supabase_client is not None:
         try:
@@ -155,21 +150,18 @@ if "supabase_history_loaded" not in st.session_state:
                 .execute()
             )
             saved_rows = response.data or []
-            loaded_trades = []
-            for row in saved_rows:
-                loaded_trades.append({
-                    "trade_id": row.get("id"),
-                    "symbol": row.get("symbol"),
-                    "side": row.get("side") or "LONG",
-                    "entry_price": float(row.get("entry_price") or 0),
-                    "exit_price": float(row.get("exit_price") or 0),
-                    "quantity": float(row.get("quantity") or 0),
-                    "pnl_usdt": float(row.get("pnl") or 0),
-                    "exit_reason": row.get("exit_reason") or "",
-                    "opened_at": row.get("opened_at") or "",
-                    "closed_at": row.get("closed_at") or "",
-                })
-            st.session_state.closed_trades = loaded_trades
+            st.session_state.closed_trades = [{
+                "trade_id": row.get("id"),
+                "symbol": row.get("symbol"),
+                "side": row.get("side") or "LONG",
+                "entry_price": float(row.get("entry_price") or 0),
+                "exit_price": float(row.get("exit_price") or 0),
+                "quantity": float(row.get("quantity") or 0),
+                "pnl_usdt": float(row.get("pnl") or 0),
+                "exit_reason": row.get("exit_reason") or "",
+                "opened_at": row.get("opened_at") or "",
+                "closed_at": row.get("closed_at") or "",
+            } for row in saved_rows]
         except Exception as error:
             supabase_error = str(error)
 
@@ -233,7 +225,6 @@ def analyse_symbol(symbol):
     one_candle_move = abs(float(last.close / df.close.iloc[-2] - 1))
     risk = "PASS" if volume_ok and one_candle_move < 0.06 else "CAUTION"
     signal = "BUY WATCH" if trend_up and momentum_ok and volume_ok and risk == "PASS" else "WAIT"
-
     reasons = [
         "EMA trend up" if trend_up else "EMA trend not up",
         f"RSI {last.rsi:.1f}" if pd.notna(last.rsi) else "RSI unavailable",
@@ -250,7 +241,7 @@ def analyse_symbol(symbol):
     }
 
 
-# Market data
+# Live public market data
 st.subheader("Live market watch")
 try:
     tickers = get_ticker_data()
@@ -258,7 +249,11 @@ try:
         raise ValueError("No watchlist market data returned.")
     price_map = dict(zip(tickers["symbol"], tickers["lastPrice"]))
     total_market_move = tickers["priceChangePercent"].mean()
-    current_prices = {symbol: float(price_map[symbol]) for symbol in WATCHLIST if symbol in price_map and pd.notna(price_map[symbol])}
+    current_prices = {
+        symbol: float(price_map[symbol])
+        for symbol in WATCHLIST
+        if symbol in price_map and pd.notna(price_map[symbol])
+    }
     market_ok = True
 except Exception as error:
     tickers = pd.DataFrame()
@@ -267,7 +262,7 @@ except Exception as error:
     st.warning(f"Market data is temporarily unavailable: {error}")
 
 
-# Process stop-loss / take-profit exits using the latest available ticker prices.
+# Automatic stop-loss and take-profit processing.
 if market_ok:
     still_open = []
     account_changed_by_exit = False
@@ -276,26 +271,25 @@ if market_ok:
         if current_price is None:
             still_open.append(position)
             continue
-
         position["mark_price"] = current_price
         exit_reason = None
         if current_price <= position["stop_loss"]:
             exit_reason = "STOP LOSS"
         elif current_price >= position["take_profit"]:
             exit_reason = "TAKE PROFIT"
-
         if exit_reason:
             pnl = (current_price - position["entry_price"]) * position["quantity"]
             proceeds = position["quantity"] * current_price
             st.session_state.cash_balance += proceeds
-            st.session_state.closed_trades.append({
+            closed_trade = {
                 **position,
                 "exit_price": current_price,
                 "pnl_usdt": pnl,
                 "exit_reason": exit_reason,
                 "closed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-            })
-            persist_closed_trade(st.session_state.closed_trades[-1])
+            }
+            st.session_state.closed_trades.append(closed_trade)
+            persist_closed_trade(closed_trade)
             account_changed_by_exit = True
         else:
             still_open.append(position)
@@ -316,7 +310,6 @@ unrealized_pnl = sum(
 realized_pnl = sum(t["pnl_usdt"] for t in st.session_state.closed_trades)
 equity = st.session_state.cash_balance + open_market_value
 
-# Daily risk limit is measured against the account equity at the start of each UTC day.
 today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 if st.session_state.daily_date != today_utc:
     st.session_state.daily_date = today_utc
@@ -331,15 +324,14 @@ daily_open_pnl = sum(
     for p in st.session_state.open_positions
 )
 daily_pnl = daily_closed_pnl + daily_open_pnl
-daily_loss_limit = float(st.session_state.daily_start_equity or STARTING_BALANCE) * 0.03
+daily_loss_limit = float(st.session_state.daily_start_equity or STARTING_BALANCE) * (
+    DAILY_LOSS_LIMIT_PERCENT / 100.0
+)
 daily_loss_locked = daily_pnl <= -daily_loss_limit
 
 col1, col2, col3, col4 = st.columns(4)
 col1.metric("Watchlist", f"{len(current_prices)} pairs")
-if market_ok:
-    col2.metric("Avg. 24h change", f"{total_market_move:+.2f}%")
-else:
-    col2.metric("Avg. 24h change", "Unavailable")
+col2.metric("Avg. 24h change", f"{total_market_move:+.2f}%" if market_ok else "Unavailable")
 col3.metric("Mode", "PAPER")
 col4.metric("Account equity", f"${equity:,.2f}", f"{equity - STARTING_BALANCE:+,.2f} USDT")
 
@@ -368,7 +360,7 @@ agent_info = [
     ("02 · RISK CHECK", "Basic volatility and volume checks; not an on-chain security audit."),
     ("03 · POSITION SIZER", "Sizes a sample position using a 1% account-risk budget."),
     ("04 · EXECUTOR", "Opens and closes simulated paper positions only."),
-    ("05 · LOGGER", "Records paper trades during this app session."),
+    ("05 · LOGGER", "Records paper trades in the app and Supabase when configured."),
     ("06 · EQUITY", "Tracks simulated cash, open positions and profit/loss."),
 ]
 for index, (name, description) in enumerate(agent_info):
@@ -382,16 +374,23 @@ for index, (name, description) in enumerate(agent_info):
 # Auto-test controls and safety status
 st.divider()
 st.header("🛡️ Auto Test & Safety Controls")
-st.caption("Auto mode only opens virtual paper trades after a scan. It does not run in the background.")
-auto_button_label = "🟢 TURN AUTO PAPER TRADING OFF" if st.session_state.auto_trading_enabled else "⚪ TURN AUTO PAPER TRADING ON"
+st.caption("Auto mode only opens virtual paper trades after you press Run scan. It does not run in the background.")
+auto_button_label = (
+    "🟢 TURN AUTO PAPER TRADING OFF"
+    if st.session_state.auto_trading_enabled
+    else "⚪ TURN AUTO PAPER TRADING ON"
+)
 if st.button(auto_button_label, key="auto_paper_trading_toggle", use_container_width=True):
     st.session_state.auto_trading_enabled = not st.session_state.auto_trading_enabled
     st.rerun()
-safe1, safe2, safe3, safe4 = st.columns(4)
-safe1.metric("Risk per trade", "1% max")
+
+safe1, safe2, safe3, safe4, safe5 = st.columns(5)
+safe1.metric("Risk per trade", f"{MAX_RISK_PER_TRADE_PERCENT:.0f}% max")
 safe2.metric("Daily loss limit", f"${daily_loss_limit:,.2f}")
 safe3.metric("Daily P&L", f"${daily_pnl:+,.2f}")
-safe4.metric("Auto mode", "ON" if st.session_state.auto_trading_enabled else "OFF")
+safe4.metric("Max open positions", str(MAX_OPEN_POSITIONS))
+safe5.metric("Auto mode", "ON" if st.session_state.auto_trading_enabled else "OFF")
+
 if daily_loss_locked:
     st.error("DAILY LOSS LIMIT REACHED — all new paper trades are locked until the next UTC day.")
 else:
@@ -432,35 +431,27 @@ if run_scan:
                 "execution": "BUY WATCH signal",
             })
 
-    # Auto test: paper-only execution with fixed 1% risk, 2% stop and 4% target.
     auto_opened = []
     if st.session_state.auto_trading_enabled:
         current_equity = st.session_state.cash_balance + sum(
             p["quantity"] * current_prices.get(p["symbol"], p["mark_price"])
             for p in st.session_state.open_positions
         )
-        today_closed = sum(
-            t["pnl_usdt"] for t in st.session_state.closed_trades
-            if str(t.get("closed_at", "")).startswith(today_utc)
-        )
-        today_open = sum(
-            (current_prices.get(p["symbol"], p["mark_price"]) - p["entry_price"]) * p["quantity"]
-            for p in st.session_state.open_positions
-        )
-        if today_closed + today_open <= -daily_loss_limit:
+        current_daily_pnl = daily_closed_pnl + daily_open_pnl
+        if current_daily_pnl <= -daily_loss_limit:
             status.warning("Auto test blocked: daily loss limit reached.")
         else:
             for item in results:
                 if item["signal"] != "BUY WATCH" or item["symbol"] not in current_prices:
                     continue
-                if len(st.session_state.open_positions) >= 2:
+                if len(st.session_state.open_positions) >= MAX_OPEN_POSITIONS:
                     break
                 if any(p["symbol"] == item["symbol"] for p in st.session_state.open_positions):
                     continue
                 entry = current_prices[item["symbol"]]
-                risk_budget = current_equity * 0.01
-                stop_price = entry * 0.98
-                target_price = entry * 1.04
+                risk_budget = current_equity * (MAX_RISK_PER_TRADE_PERCENT / 100.0)
+                stop_price = entry * (1 - AUTO_STOP_LOSS_PERCENT / 100.0)
+                target_price = entry * (1 + AUTO_TAKE_PROFIT_PERCENT / 100.0)
                 quantity_by_risk = risk_budget / (entry - stop_price)
                 quantity_by_cash = st.session_state.cash_balance / entry
                 quantity = min(quantity_by_risk, quantity_by_cash)
@@ -483,15 +474,19 @@ if run_scan:
                 st.session_state.cash_balance -= notional
                 st.session_state.open_positions.append(trade)
                 st.session_state.next_trade_id += 1
-                current_equity -= 0  # equity is unchanged by opening a position
                 auto_opened.append(item["symbol"])
+                current_equity = st.session_state.cash_balance + sum(
+                    p["quantity"] * current_prices.get(p["symbol"], p["mark_price"])
+                    for p in st.session_state.open_positions
+                )
 
         if auto_opened:
             save_paper_account_state()
 
     if st.session_state.auto_trading_enabled:
         status.success(
-            "Scan completed. Auto paper trades opened: " + (", ".join(auto_opened) if auto_opened else "none")
+            "Scan completed. Auto paper trades opened: "
+            + (", ".join(auto_opened) if auto_opened else "none")
         )
     else:
         status.success("Scan completed.")
@@ -523,7 +518,13 @@ else:
         with form_col1:
             selected_symbol = st.selectbox("Trading pair", WATCHLIST)
         with form_col2:
-            risk_percent = st.number_input("Risk per trade (%)", min_value=0.25, max_value=1.0, value=1.0, step=0.25)
+            risk_percent = st.number_input(
+                "Risk per trade (%)",
+                min_value=0.25,
+                max_value=MAX_RISK_PER_TRADE_PERCENT,
+                value=MAX_RISK_PER_TRADE_PERCENT,
+                step=0.25,
+            )
         with form_col3:
             stop_percent = st.number_input("Stop Loss distance (%)", min_value=0.5, max_value=10.0, value=2.0, step=0.5)
         with form_col4:
@@ -534,11 +535,14 @@ else:
         entry = current_prices.get(selected_symbol)
         if daily_loss_locked:
             st.error("Daily loss limit reached. New paper trades are locked until the next UTC day.")
+        elif len(st.session_state.open_positions) >= MAX_OPEN_POSITIONS:
+            st.error(f"Maximum limit reached: only {MAX_OPEN_POSITIONS} open paper positions are allowed.")
         elif entry is None or entry <= 0:
             st.error("A valid live price is not available for this pair.")
         elif any(p["symbol"] == selected_symbol for p in st.session_state.open_positions):
             st.error("There is already an open paper position for this pair.")
         else:
+            risk_percent = min(float(risk_percent), MAX_RISK_PER_TRADE_PERCENT)
             risk_budget = equity * (risk_percent / 100.0)
             stop_price = entry * (1 - stop_percent / 100.0)
             target_price = entry * (1 + target_percent / 100.0)
@@ -547,7 +551,6 @@ else:
             quantity_by_cash = st.session_state.cash_balance / entry
             quantity = min(quantity_by_risk, quantity_by_cash)
             notional = quantity * entry
-
             if quantity <= 0 or notional < 1:
                 st.error("Not enough available paper cash to open this position.")
             else:
@@ -593,26 +596,32 @@ if st.session_state.open_positions:
             "Unrealized P&L": pnl,
         })
     st.dataframe(pd.DataFrame(open_rows), use_container_width=True, hide_index=True)
-
     ids = [p["trade_id"] for p in st.session_state.open_positions]
     with st.form("close_paper_trade_form"):
-        selected_trade_id = st.selectbox("Select position to close", ids, format_func=lambda trade_id: next(
-            f'#{p["trade_id"]} · {p["symbol"]}' for p in st.session_state.open_positions if p["trade_id"] == trade_id
-        ))
+        selected_trade_id = st.selectbox(
+            "Select position to close",
+            ids,
+            format_func=lambda trade_id: next(
+                f'#{p["trade_id"]} · {p["symbol"]}'
+                for p in st.session_state.open_positions
+                if p["trade_id"] == trade_id
+            ),
+        )
         close_trade = st.form_submit_button("Close selected paper position")
     if close_trade:
         position = next(p for p in st.session_state.open_positions if p["trade_id"] == selected_trade_id)
         exit_price = current_prices.get(position["symbol"], position["mark_price"])
         pnl = (exit_price - position["entry_price"]) * position["quantity"]
         st.session_state.cash_balance += position["quantity"] * exit_price
-        st.session_state.closed_trades.append({
+        closed_trade = {
             **position,
             "exit_price": exit_price,
             "pnl_usdt": pnl,
             "exit_reason": "MANUAL CLOSE",
             "closed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-        })
-        persist_closed_trade(st.session_state.closed_trades[-1])
+        }
+        st.session_state.closed_trades.append(closed_trade)
+        persist_closed_trade(closed_trade)
         st.session_state.open_positions = [
             p for p in st.session_state.open_positions if p["trade_id"] != selected_trade_id
         ]
@@ -622,39 +631,44 @@ if st.session_state.open_positions:
 else:
     st.info("No open paper positions.")
 
-
 st.subheader("Closed trade history")
 if supabase_client is None:
     st.info(
-        "Database saving is not active yet. Add SUPABASE_SERVICE_ROLE_KEY to Streamlit Cloud Secrets "
-        "to enable permanent trade history. Do not put this key in GitHub code or share it."
+        "Database saving is not active. Add SUPABASE_SERVICE_ROLE_KEY to Streamlit Cloud Secrets "
+        "to enable permanent saving. Never put this key in GitHub code or share it."
     )
 elif supabase_error:
     st.warning(f"Supabase connection issue: {supabase_error}")
+
 if st.session_state.closed_trades:
     history = pd.DataFrame(st.session_state.closed_trades)
     display_columns = [
         "trade_id", "symbol", "entry_price", "exit_price", "quantity",
         "pnl_usdt", "exit_reason", "opened_at", "closed_at",
     ]
-    st.dataframe(history[display_columns].sort_values("trade_id", ascending=False), use_container_width=True, hide_index=True)
+    available_columns = [column for column in display_columns if column in history.columns]
+    st.dataframe(
+        history[available_columns].sort_values("trade_id", ascending=False),
+        use_container_width=True,
+        hide_index=True,
+    )
 else:
     st.info("Closed paper trades will appear here.")
 
 st.caption(
     "Important: Educational simulator only. Signals can be wrong; no guaranteed returns. "
-    "Paper trades are long-only and use public market prices. Closed trade history is saved to Supabase when secure database credentials are configured. "
-    "Auto mode runs only when you press Run scan; it is not 24/7. They are not exchange orders and do not include trading fees, slippage or tax."
+    "Paper trades are long-only and use public market prices. Closed trade history and paper account "
+    "state are saved to Supabase when secure credentials and tables are configured. "
+    "Auto mode runs only when you press Run scan; it is not 24/7. "
+    "These are not exchange orders and do not include trading fees, slippage or tax."
 )
 
 st.subheader("🤖 GROKNEXA Auto Scan Report")
-
 try:
     report_url = "https://raw.githubusercontent.com/herry1432/groknexa-ai-trader/main/latest_scan.json"
     response = requests.get(report_url, timeout=15)
     response.raise_for_status()
     scan_data = response.json()
     st.json(scan_data)
-
 except Exception:
     st.warning("Latest scan report is not available yet.")
