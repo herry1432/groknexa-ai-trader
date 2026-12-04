@@ -618,6 +618,69 @@ else:
                 )
 
 
+# Safe SL/TP test lab: simulates exits on a copy and never changes real positions.
+st.divider()
+st.subheader("🧪 SL/TP Test Lab")
+st.caption(
+    "Yeh sirf test simulation hai. Buttons asli open trade ko close nahi karte, "
+    "balance ya Closed Trade History ko change nahi karte."
+)
+
+if st.session_state.open_positions:
+    test_position_id = st.selectbox(
+        "Test ke liye open position select karo",
+        [p["trade_id"] for p in st.session_state.open_positions],
+        format_func=lambda trade_id: next(
+            f'#{p["trade_id"]} · {p["symbol"]}'
+            for p in st.session_state.open_positions
+            if p["trade_id"] == trade_id
+        ),
+        key="sl_tp_test_position",
+    )
+    test_position = next(
+        p for p in st.session_state.open_positions
+        if p["trade_id"] == test_position_id
+    )
+    test_col1, test_col2 = st.columns(2)
+    with test_col1:
+        if st.button("Test Stop Loss hit", use_container_width=True):
+            simulated_exit = float(test_position["stop_loss"])
+            simulated_pnl = (
+                simulated_exit - float(test_position["entry_price"])
+            ) * float(test_position["quantity"])
+            st.session_state["sl_tp_test_result"] = {
+                "kind": "STOP LOSS",
+                "exit": simulated_exit,
+                "pnl": simulated_pnl,
+                "trade_id": test_position_id,
+            }
+    with test_col2:
+        if st.button("Test Take Profit hit", use_container_width=True):
+            simulated_exit = float(test_position["take_profit"])
+            simulated_pnl = (
+                simulated_exit - float(test_position["entry_price"])
+            ) * float(test_position["quantity"])
+            st.session_state["sl_tp_test_result"] = {
+                "kind": "TAKE PROFIT",
+                "exit": simulated_exit,
+                "pnl": simulated_pnl,
+                "trade_id": test_position_id,
+            }
+
+    test_result = st.session_state.get("sl_tp_test_result")
+    if test_result and test_result.get("trade_id") == test_position_id:
+        st.success(
+            f'Simulation passed: {test_result["kind"]} condition detected. '
+            f'Example exit price: {test_result["exit"]:.8g} USDT; '
+            f'simulated P&L: {test_result["pnl"]:+.2f} USDT.'
+        )
+        st.info(
+            "Yeh simulated result hai. Asli position abhi bhi open hai; "
+            "koi balance ya trade history update nahi hui."
+        )
+else:
+    st.info("SL/TP Test Lab ke liye pehle ek open paper position honi chahiye.")
+
 # Open positions and manual close
 st.subheader("Open paper positions")
 if st.session_state.open_positions:
