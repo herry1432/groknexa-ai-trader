@@ -160,6 +160,11 @@ def close_paper_position_in_state(open_positions, closed_trades, cash_balance, t
     return new_open_positions, new_closed_trades, new_cash_balance, closed_trade
 
 
+def is_daily_loss_locked(daily_pnl_value, loss_limit_value):
+    """Return True when daily P&L reaches or exceeds the configured loss limit."""
+    return float(daily_pnl_value) <= -abs(float(loss_limit_value))
+
+
 def process_sl_tp_exits(prices):
     """Close triggered paper positions using the same shared close routine as manual/test flows."""
     closed_now = []
@@ -361,7 +366,7 @@ daily_pnl = daily_closed_pnl + daily_open_pnl
 daily_loss_limit = float(st.session_state.daily_start_equity or STARTING_BALANCE) * (
     DAILY_LOSS_LIMIT_PERCENT / 100.0
 )
-daily_loss_locked = daily_pnl <= -daily_loss_limit
+daily_loss_locked = is_daily_loss_locked(daily_pnl, daily_loss_limit)
 
 col1, col2, col3, col4 = st.columns(4)
 col1.metric("Watchlist", f"{len(current_prices)} pairs")
@@ -431,6 +436,38 @@ else:
     st.success("Safety checks active. Real exchange orders are disabled.")
 
 
+
+
+# Safe Daily Loss Limit test: exercises the same helper used by live paper-trade locks.
+st.divider()
+st.subheader("🧪 Daily Loss Limit Test")
+st.caption(
+    "Yeh test simulated P&L values par same safety rule check karta hai. "
+    "Aapka real paper balance, open positions, trade history aur database change nahi honge."
+)
+
+if st.button("Run Daily Loss Limit Test", use_container_width=True):
+    simulated_at_limit = is_daily_loss_locked(-daily_loss_limit, daily_loss_limit)
+    simulated_beyond_limit = is_daily_loss_locked(
+        -(daily_loss_limit + 0.01), daily_loss_limit
+    )
+    simulated_above_limit = not is_daily_loss_locked(
+        -(daily_loss_limit - 0.01), daily_loss_limit
+    )
+
+    if simulated_at_limit and simulated_beyond_limit and simulated_above_limit:
+        st.success(
+            "Daily Loss Limit Test PASSED. Limit par: new trades locked. "
+            "Limit se zyada loss par: locked. Limit se thora upar P&L par: trading allowed."
+        )
+        st.info(
+            "Simulation only. Original paper account, open positions, "
+            "closed trades aur database ko touch nahi kiya gaya."
+        )
+    else:
+        st.error("Daily Loss Limit Test FAILED. Is result ko share karein.")
+
+
 # Scanner
 st.subheader("Run the agents")
 left, right = st.columns([1, 3])
@@ -494,7 +531,7 @@ if run_scan:
             for p in st.session_state.open_positions
         )
         current_daily_pnl = daily_closed_pnl + daily_open_pnl
-        if current_daily_pnl <= -daily_loss_limit:
+        if is_daily_loss_locked(current_daily_pnl, daily_loss_limit):
             status.warning("Auto test blocked: daily loss limit reached.")
         else:
             for item in results:
