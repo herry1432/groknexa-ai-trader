@@ -136,58 +136,73 @@ def persist_closed_trade(trade):
         return False
 
 
+def close_paper_position_in_state(open_positions, closed_trades, cash_balance, trade_id, exit_price, exit_reason):
+    """Shared, side-effect-limited paper close routine; caller decides whether to persist."""
+    position = next((p for p in open_positions if p.get("trade_id") == trade_id), None)
+    if position is None:
+        raise ValueError("Selected paper position was not found.")
+    exit_price = float(exit_price)
+    quantity = float(position.get("quantity") or 0)
+    entry_price = float(position.get("entry_price") or 0)
+    if exit_price <= 0 or quantity <= 0 or entry_price <= 0:
+        raise ValueError("Invalid entry, quantity, or exit price.")
+    pnl = (exit_price - entry_price) * quantity
+    closed_trade = {
+        **position,
+        "exit_price": exit_price,
+        "pnl_usdt": pnl,
+        "exit_reason": str(exit_reason),
+        "closed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+    }
+    new_open_positions = [p for p in open_positions if p.get("trade_id") != trade_id]
+    new_closed_trades = list(closed_trades) + [closed_trade]
+    new_cash_balance = float(cash_balance) + quantity * exit_price
+    return new_open_positions, new_closed_trades, new_cash_balance, closed_trade
+
+
 def process_sl_tp_exits(prices):
-    """Close triggered paper positions once, using the latest scan prices."""
-    remaining = []
+    """Close triggered paper positions using the same shared close routine as manual/test flows."""
     closed_now = []
-    for position in st.session_state.open_positions:
+    for position in list(st.session_state.open_positions):
         symbol = position.get("symbol")
         price = prices.get(symbol)
         if price is None or price <= 0:
-            remaining.append(position)
             continue
 
         entry = float(position.get("entry_price") or 0)
         quantity = float(position.get("quantity") or 0)
         if entry <= 0 or quantity <= 0:
-            remaining.append(position)
             continue
 
-        # Older positions without stored levels receive the configured defaults.
         stop_price = float(position.get("stop_loss") or entry * (1 - AUTO_STOP_LOSS_PERCENT / 100))
         target_price = float(position.get("take_profit") or entry * (1 + AUTO_TAKE_PROFIT_PERCENT / 100))
         position["stop_loss"] = stop_price
         position["take_profit"] = target_price
         position["mark_price"] = float(price)
 
-        reason = None
-        if float(price) <= stop_price:
-            reason = "STOP LOSS"
-        elif float(price) >= target_price:
-            reason = "TAKE PROFIT"
-
+        reason = "STOP LOSS" if float(price) <= stop_price else (
+            "TAKE PROFIT" if float(price) >= target_price else None
+        )
         if reason is None:
-            remaining.append(position)
             continue
 
-        pnl = (float(price) - entry) * quantity
-        closed_trade = {
-            **position,
-            "exit_price": float(price),
-            "pnl_usdt": pnl,
-            "exit_reason": reason,
-            "closed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-        }
-        st.session_state.cash_balance += quantity * float(price)
-        st.session_state.closed_trades.append(closed_trade)
+        new_open, new_closed, new_cash, closed_trade = close_paper_position_in_state(
+            st.session_state.open_positions,
+            st.session_state.closed_trades,
+            st.session_state.cash_balance,
+            position["trade_id"],
+            float(price),
+            reason,
+        )
+        st.session_state.open_positions = new_open
+        st.session_state.closed_trades = new_closed
+        st.session_state.cash_balance = new_cash
         persist_closed_trade(closed_trade)
-        closed_now.append(f"{symbol}: {reason} ({pnl:+.2f} USDT)")
+        closed_now.append(f"{symbol}: {reason} ({closed_trade['pnl_usdt']:+.2f} USDT)")
 
-    st.session_state.open_positions = remaining
     if closed_now:
         save_paper_account_state()
     return closed_now
-
 
 load_paper_account_state()
 
@@ -622,8 +637,8 @@ else:
 st.divider()
 st.subheader("🧪 SL/TP Test Lab")
 st.caption(
-    "Yeh sirf test simulation hai. Buttons asli open trade ko close nahi karte, "
-    "balance ya Closed Trade History ko change nahi karte."
+    "Ab yeh functional test hai: wahi shared paper-close routine test copy par chalti hai. "
+    "Aapki asli open position, balance, history aur database change nahi honge."
 )
 
 if st.session_state.open_positions:
@@ -643,41 +658,65 @@ if st.session_state.open_positions:
     )
     test_col1, test_col2 = st.columns(2)
     with test_col1:
-        if st.button("Test Stop Loss hit", use_container_width=True):
-            simulated_exit = float(test_position["stop_loss"])
-            simulated_pnl = (
-                simulated_exit - float(test_position["entry_price"])
-            ) * float(test_position["quantity"])
-            st.session_state["sl_tp_test_result"] = {
-                "kind": "STOP LOSS",
-                "exit": simulated_exit,
-                "pnl": simulated_pnl,
-                "trade_id": test_position_id,
-            }
+        if st.button("Run Stop Loss close test", use_container_width=True):
+            try:
+                test_open = [dict(p) for p in st.session_state.open_positions]
+                test_closed = [dict(t) for t in st.session_state.closed_trades]
+                test_cash = float(st.session_state.cash_balance)
+                simulated_exit = float(test_position["stop_loss"])
+                result = close_paper_position_in_state(
+                    test_open, test_closed, test_cash, test_position_id,
+                    simulated_exit, "STOP LOSS TEST",
+                )
+                st.session_state["sl_tp_functional_result"] = {
+                    "kind": "STOP LOSS",
+                    "exit": simulated_exit,
+                    "pnl": result[3]["pnl_usdt"],
+                    "remaining": len(result[0]),
+                    "closed_count": len(result[1]),
+                    "cash_after": result[2],
+                    "trade_id": test_position_id,
+                }
+            except Exception as error:
+                st.session_state["sl_tp_functional_error"] = str(error)
     with test_col2:
-        if st.button("Test Take Profit hit", use_container_width=True):
-            simulated_exit = float(test_position["take_profit"])
-            simulated_pnl = (
-                simulated_exit - float(test_position["entry_price"])
-            ) * float(test_position["quantity"])
-            st.session_state["sl_tp_test_result"] = {
-                "kind": "TAKE PROFIT",
-                "exit": simulated_exit,
-                "pnl": simulated_pnl,
-                "trade_id": test_position_id,
-            }
+        if st.button("Run Take Profit close test", use_container_width=True):
+            try:
+                test_open = [dict(p) for p in st.session_state.open_positions]
+                test_closed = [dict(t) for t in st.session_state.closed_trades]
+                test_cash = float(st.session_state.cash_balance)
+                simulated_exit = float(test_position["take_profit"])
+                result = close_paper_position_in_state(
+                    test_open, test_closed, test_cash, test_position_id,
+                    simulated_exit, "TAKE PROFIT TEST",
+                )
+                st.session_state["sl_tp_functional_result"] = {
+                    "kind": "TAKE PROFIT",
+                    "exit": simulated_exit,
+                    "pnl": result[3]["pnl_usdt"],
+                    "remaining": len(result[0]),
+                    "closed_count": len(result[1]),
+                    "cash_after": result[2],
+                    "trade_id": test_position_id,
+                }
+            except Exception as error:
+                st.session_state["sl_tp_functional_error"] = str(error)
 
-    test_result = st.session_state.get("sl_tp_test_result")
+    test_result = st.session_state.get("sl_tp_functional_result")
     if test_result and test_result.get("trade_id") == test_position_id:
         st.success(
-            f'Simulation passed: {test_result["kind"]} condition detected. '
-            f'Example exit price: {test_result["exit"]:.8g} USDT; '
-            f'simulated P&L: {test_result["pnl"]:+.2f} USDT.'
+            f'Functional close test passed: {test_result["kind"]}. '
+            f'Simulated exit: {test_result["exit"]:.8g} USDT; '
+            f'P&L: {test_result["pnl"]:+.2f} USDT. '
+            f'Test copy open positions: {test_result["remaining"]}; '
+            f'test copy closed trades: {test_result["closed_count"]}.'
         )
         st.info(
-            "Yeh simulated result hai. Asli position abhi bhi open hai; "
-            "koi balance ya trade history update nahi hui."
+            "Test copy par position close hui. Live account ko touch nahi kiya; "
+            "aapki asli position abhi open rehni chahiye."
         )
+    if st.session_state.get("sl_tp_functional_error"):
+        st.error(f'Test failed: {st.session_state["sl_tp_functional_error"]}')
 else:
     st.info("SL/TP Test Lab ke liye pehle ek open paper position honi chahiye.")
 
@@ -715,22 +754,20 @@ if st.session_state.open_positions:
     if close_trade:
         position = next(p for p in st.session_state.open_positions if p["trade_id"] == selected_trade_id)
         exit_price = current_prices.get(position["symbol"], position["mark_price"])
-        pnl = (exit_price - position["entry_price"]) * position["quantity"]
-        st.session_state.cash_balance += position["quantity"] * exit_price
-        closed_trade = {
-            **position,
-            "exit_price": exit_price,
-            "pnl_usdt": pnl,
-            "exit_reason": "MANUAL CLOSE",
-            "closed_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-        }
-        st.session_state.closed_trades.append(closed_trade)
+        new_open, new_closed, new_cash, closed_trade = close_paper_position_in_state(
+            st.session_state.open_positions,
+            st.session_state.closed_trades,
+            st.session_state.cash_balance,
+            selected_trade_id,
+            exit_price,
+            "MANUAL CLOSE",
+        )
+        st.session_state.open_positions = new_open
+        st.session_state.closed_trades = new_closed
+        st.session_state.cash_balance = new_cash
         persist_closed_trade(closed_trade)
-        st.session_state.open_positions = [
-            p for p in st.session_state.open_positions if p["trade_id"] != selected_trade_id
-        ]
         save_paper_account_state()
-        st.success(f"Paper position closed. P&L: {pnl:+.2f} USDT")
+        st.success(f"Paper position closed. P&L: {closed_trade['pnl_usdt']:+.2f} USDT")
         st.rerun()
 else:
     st.info("No open paper positions.")
