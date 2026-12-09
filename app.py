@@ -165,6 +165,11 @@ def is_daily_loss_locked(daily_pnl_value, loss_limit_value):
     return float(daily_pnl_value) <= -abs(float(loss_limit_value))
 
 
+def can_open_new_position(open_positions, max_positions=MAX_OPEN_POSITIONS):
+    """Shared position-cap rule used by live paper-trade flows and safe tests."""
+    return len(open_positions) < int(max_positions)
+
+
 def process_sl_tp_exits(prices):
     """Close triggered paper positions using the same shared close routine as manual/test flows."""
     closed_now = []
@@ -468,6 +473,46 @@ if st.button("Run Daily Loss Limit Test", use_container_width=True):
         st.error("Daily Loss Limit Test FAILED. Is result ko share karein.")
 
 
+# Safe maximum-open-positions test: exercises the same helper used by live trade flows.
+st.divider()
+st.subheader("🧪 Maximum Open Positions Test")
+st.caption(
+    "Yeh test temporary sample positions par same limit rule check karta hai. "
+    "Aapka asli paper account, balance, open positions, history aur database change nahi honge."
+)
+
+if st.button("Run Maximum Positions Test", use_container_width=True):
+    simulated_zero_positions = []
+    simulated_one_position = [{"trade_id": "TEST-1"}]
+    simulated_two_positions = [
+        {"trade_id": "TEST-1"},
+        {"trade_id": "TEST-2"},
+    ]
+    simulated_three_positions = [
+        {"trade_id": "TEST-1"},
+        {"trade_id": "TEST-2"},
+        {"trade_id": "TEST-3"},
+    ]
+
+    allowed_at_zero = can_open_new_position(simulated_zero_positions)
+    allowed_at_one = can_open_new_position(simulated_one_position)
+    blocked_at_two = not can_open_new_position(simulated_two_positions)
+    blocked_above_two = not can_open_new_position(simulated_three_positions)
+
+    if all([allowed_at_zero, allowed_at_one, blocked_at_two, blocked_above_two]):
+        st.success(
+            "Maximum Positions Test PASSED. "
+            "0 positions: allowed. 1 position: allowed. "
+            "2 positions: blocked. Above 2: blocked."
+        )
+        st.info(
+            "Simulation only. Original paper account, open positions, "
+            "cash balance, closed trades aur database ko touch nahi kiya gaya."
+        )
+    else:
+        st.error("Maximum Positions Test FAILED. Is result ko share karein.")
+
+
 # Scanner
 st.subheader("Run the agents")
 left, right = st.columns([1, 3])
@@ -537,7 +582,7 @@ if run_scan:
             for item in results:
                 if item["signal"] != "BUY WATCH" or item["symbol"] not in current_prices:
                     continue
-                if len(st.session_state.open_positions) >= MAX_OPEN_POSITIONS:
+                if not can_open_new_position(st.session_state.open_positions):
                     break
                 if any(p["symbol"] == item["symbol"] for p in st.session_state.open_positions):
                     continue
@@ -628,7 +673,7 @@ else:
         entry = current_prices.get(selected_symbol)
         if daily_loss_locked:
             st.error("Daily loss limit reached. New paper trades are locked until the next UTC day.")
-        elif len(st.session_state.open_positions) >= MAX_OPEN_POSITIONS:
+        elif not can_open_new_position(st.session_state.open_positions):
             st.error(f"Maximum limit reached: only {MAX_OPEN_POSITIONS} open paper positions are allowed.")
         elif entry is None or entry <= 0:
             st.error("A valid live price is not available for this pair.")
