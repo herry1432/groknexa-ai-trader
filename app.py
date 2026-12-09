@@ -170,6 +170,20 @@ def can_open_new_position(open_positions, max_positions=MAX_OPEN_POSITIONS):
     return len(open_positions) < int(max_positions)
 
 
+def paper_trade_block_reason(
+    open_positions,
+    daily_pnl_value,
+    loss_limit_value,
+    max_positions=MAX_OPEN_POSITIONS,
+):
+    """Shared gate used by manual trades, auto trades, and lock tests."""
+    if is_daily_loss_locked(daily_pnl_value, loss_limit_value):
+        return "DAILY_LOSS_LIMIT"
+    if not can_open_new_position(open_positions, max_positions):
+        return "MAX_OPEN_POSITIONS"
+    return None
+
+
 def process_sl_tp_exits(prices):
     """Close triggered paper positions using the same shared close routine as manual/test flows."""
     closed_now = []
@@ -473,6 +487,62 @@ if st.button("Run Daily Loss Limit Test", use_container_width=True):
         st.error("Daily Loss Limit Test FAILED. Is result ko share karein.")
 
 
+# Functional trade-opening gate test: same gate used by manual and auto execution.
+st.divider()
+st.subheader("🧪 Trade Opening Lock Test")
+st.caption(
+    "Yeh test wahi shared trade-opening gate check karta hai jo Manual aur Auto paper trades use karte hain. "
+    "Sirf temporary sample data use hota hai; asli account, positions, history aur database change nahi hote."
+)
+
+if st.button("Run Trade Opening Lock Test", use_container_width=True):
+    test_empty_positions = []
+    test_at_loss_limit = paper_trade_block_reason(
+        test_empty_positions, -daily_loss_limit, daily_loss_limit
+    )
+    test_beyond_loss_limit = paper_trade_block_reason(
+        test_empty_positions, -(daily_loss_limit + 0.01), daily_loss_limit
+    )
+    test_below_loss_limit = paper_trade_block_reason(
+        test_empty_positions, -(daily_loss_limit - 0.01), daily_loss_limit
+    )
+    test_position_cap = paper_trade_block_reason(
+        [{"trade_id": "TEST-1"}, {"trade_id": "TEST-2"}],
+        0.0,
+        daily_loss_limit,
+    )
+    test_loss_priority = paper_trade_block_reason(
+        [{"trade_id": "TEST-1"}, {"trade_id": "TEST-2"}],
+        -daily_loss_limit,
+        daily_loss_limit,
+    )
+
+    checks_passed = (
+        test_at_loss_limit == "DAILY_LOSS_LIMIT"
+        and test_beyond_loss_limit == "DAILY_LOSS_LIMIT"
+        and test_below_loss_limit is None
+        and test_position_cap == "MAX_OPEN_POSITIONS"
+        and test_loss_priority == "DAILY_LOSS_LIMIT"
+    )
+    if checks_passed:
+        st.success(
+            "Trade Opening Lock Test PASSED. At loss limit: BLOCKED. "
+            "Beyond loss limit: BLOCKED. Below loss limit: ALLOWED. "
+            "At max positions: BLOCKED. Both limits active: DAILY LOSS LOCKED."
+        )
+        st.info(
+            "Same shared gate is connected to Manual and Auto paper-trade opening. "
+            "Simulation only; original paper account and database were not changed."
+        )
+    else:
+        st.error(
+            "Trade Opening Lock Test FAILED. "
+            f"Results: at_limit={test_at_loss_limit}, beyond={test_beyond_loss_limit}, "
+            f"below={test_below_loss_limit}, position_cap={test_position_cap}, "
+            f"both_limits={test_loss_priority}."
+        )
+
+
 # Safe maximum-open-positions test: exercises the same helper used by live trade flows.
 st.divider()
 st.subheader("🧪 Maximum Open Positions Test")
@@ -576,13 +646,24 @@ if run_scan:
             for p in st.session_state.open_positions
         )
         current_daily_pnl = daily_closed_pnl + daily_open_pnl
-        if is_daily_loss_locked(current_daily_pnl, daily_loss_limit):
+        initial_block_reason = paper_trade_block_reason(
+            st.session_state.open_positions,
+            current_daily_pnl,
+            daily_loss_limit,
+        )
+        if initial_block_reason == "DAILY_LOSS_LIMIT":
             status.warning("Auto test blocked: daily loss limit reached.")
+        elif initial_block_reason == "MAX_OPEN_POSITIONS":
+            status.warning("Auto test blocked: maximum open positions reached.")
         else:
             for item in results:
                 if item["signal"] != "BUY WATCH" or item["symbol"] not in current_prices:
                     continue
-                if not can_open_new_position(st.session_state.open_positions):
+                if paper_trade_block_reason(
+                    st.session_state.open_positions,
+                    current_daily_pnl,
+                    daily_loss_limit,
+                ) is not None:
                     break
                 if any(p["symbol"] == item["symbol"] for p in st.session_state.open_positions):
                     continue
@@ -671,9 +752,14 @@ else:
 
     if submit_trade:
         entry = current_prices.get(selected_symbol)
-        if daily_loss_locked:
+        trade_block_reason = paper_trade_block_reason(
+            st.session_state.open_positions,
+            daily_pnl,
+            daily_loss_limit,
+        )
+        if trade_block_reason == "DAILY_LOSS_LIMIT":
             st.error("Daily loss limit reached. New paper trades are locked until the next UTC day.")
-        elif not can_open_new_position(st.session_state.open_positions):
+        elif trade_block_reason == "MAX_OPEN_POSITIONS":
             st.error(f"Maximum limit reached: only {MAX_OPEN_POSITIONS} open paper positions are allowed.")
         elif entry is None or entry <= 0:
             st.error("A valid live price is not available for this pair.")
