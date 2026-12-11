@@ -754,6 +754,66 @@ if st.button("Run Database Connection Failure Test", use_container_width=True):
 
 
 
+# Step 19.1: Simulated multi-user account isolation design test.
+st.divider()
+st.subheader("🧪 Multi-User Account Isolation Test (Step 19.1)")
+st.warning(
+    "Important: Current live app abhi single shared paper account use karti hai. "
+    "Yeh test sirf fake sample records par isolation logic demonstrate karta hai; "
+    "yeh live multi-user authentication ya database security enable nahi karta."
+)
+st.caption(
+    "Test do fake users ke account aur trade records ko user_id ke zariye alag karta hai. "
+    "Koi live Supabase table, account balance, open position ya trade history change nahi hoti."
+)
+
+if st.button("Run Multi-User Isolation Simulation", use_container_width=True):
+    simulated_accounts = [
+        {"user_id": "user_alpha", "cash_balance": 850.0, "open_positions": [{"symbol": "BTCUSDT"}]},
+        {"user_id": "user_beta", "cash_balance": 1250.0, "open_positions": [{"symbol": "ETHUSDT"}]},
+    ]
+    simulated_trades = [
+        {"user_id": "user_alpha", "symbol": "BTCUSDT", "pnl": 12.5},
+        {"user_id": "user_beta", "symbol": "ETHUSDT", "pnl": -4.0},
+    ]
+
+    def simulated_account_for_user(rows, user_id):
+        matches = [row for row in rows if row.get("user_id") == user_id]
+        return matches[0] if len(matches) == 1 else None
+
+    def simulated_trades_for_user(rows, user_id):
+        return [row for row in rows if row.get("user_id") == user_id]
+
+    alpha_account = simulated_account_for_user(simulated_accounts, "user_alpha")
+    beta_account = simulated_account_for_user(simulated_accounts, "user_beta")
+    alpha_trades = simulated_trades_for_user(simulated_trades, "user_alpha")
+    beta_trades = simulated_trades_for_user(simulated_trades, "user_beta")
+    unknown_account = simulated_account_for_user(simulated_accounts, "user_unknown")
+    unknown_trades = simulated_trades_for_user(simulated_trades, "user_unknown")
+
+    checks = [
+        {"Check": "User Alpha receives only Alpha account", "Result": "PASS" if alpha_account and alpha_account["cash_balance"] == 850.0 else "FAIL"},
+        {"Check": "User Beta receives only Beta account", "Result": "PASS" if beta_account and beta_account["cash_balance"] == 1250.0 else "FAIL"},
+        {"Check": "Alpha trade history is isolated", "Result": "PASS" if len(alpha_trades) == 1 and all(t["user_id"] == "user_alpha" for t in alpha_trades) else "FAIL"},
+        {"Check": "Beta trade history is isolated", "Result": "PASS" if len(beta_trades) == 1 and all(t["user_id"] == "user_beta" for t in beta_trades) else "FAIL"},
+        {"Check": "Unknown user receives no account or trades", "Result": "PASS" if unknown_account is None and not unknown_trades else "FAIL"},
+        {"Check": "Users have no shared trade rows", "Result": "PASS" if not ({id(t) for t in alpha_trades} & {id(t) for t in beta_trades}) else "FAIL"},
+    ]
+    if all(item["Result"] == "PASS" for item in checks):
+        st.success(
+            "Multi-User Isolation Simulation PASSED. Fake Alpha and Beta accounts and "
+            "trade histories remained separate; unknown user received no records."
+        )
+    else:
+        st.error("Multi-User Isolation Simulation FAILED. Review the checks below.")
+    st.dataframe(pd.DataFrame(checks), use_container_width=True, hide_index=True)
+    st.info(
+        "Simulation only: no login was created, no live Supabase query or write was made, "
+        "and the current shared live account was not changed. A real multi-user rollout "
+        "still requires Supabase Auth, user_id columns, per-user queries, and Row Level Security (RLS)."
+    )
+
+
 # Scanner
 st.subheader("Run the agents")
 left, right = st.columns([1, 3])
