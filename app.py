@@ -814,6 +814,56 @@ if st.button("Run Multi-User Isolation Simulation", use_container_width=True):
     )
 
 
+
+
+# Step 19.2: Code-level multi-user database readiness audit.
+st.divider()
+st.subheader("🔎 Multi-User Database Readiness Audit (Step 19.2)")
+st.caption(
+    "Yeh code-level audit hai. Yeh live Supabase schema ko query ya modify nahi karta. "
+    "Iska maqsad single-user persistence ke blockers ko clearly identify karna hai."
+)
+
+if st.button("Run Multi-User Database Readiness Audit", use_container_width=True):
+    audit_checks = [
+        {
+            "Check": "Account records use a unique authenticated user_id",
+            "Status": "BLOCKED",
+            "Finding": "Current save/load code uses a shared account row with id=1.",
+        },
+        {
+            "Check": "Closed trade records include user_id",
+            "Status": "BLOCKED",
+            "Finding": "Current trade_history insert does not include user_id.",
+        },
+        {
+            "Check": "Account reads are filtered by authenticated user",
+            "Status": "BLOCKED",
+            "Finding": "Current account load filters by id=1, not by an authenticated user.",
+        },
+        {
+            "Check": "Trade history reads are filtered by authenticated user",
+            "Status": "BLOCKED",
+            "Finding": "Current history load selects trade_history rows without a user filter.",
+        },
+        {
+            "Check": "Supabase Auth and per-user RLS policies are implemented and verified",
+            "Status": "NOT VERIFIED",
+            "Finding": "This app code does not implement or verify customer authentication and RLS policies.",
+        },
+    ]
+    st.dataframe(pd.DataFrame(audit_checks), use_container_width=True, hide_index=True)
+    st.error(
+        "Multi-user production readiness: NOT READY. The current app still uses a shared paper account. "
+        "Do not onboard paying customers or store multiple customers' trading data in this setup."
+    )
+    st.info(
+        "Safe code-level audit only: no Supabase query, migration, table change, account update, "
+        "or trade-history write was performed. The actual Supabase table definitions and RLS policies "
+        "must be reviewed separately before a migration is planned."
+    )
+
+
 # Scanner
 st.subheader("Run the agents")
 left, right = st.columns([1, 3])
