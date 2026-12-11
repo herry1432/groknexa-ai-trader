@@ -44,6 +44,25 @@ def friendly_api_error(error, service="Market data"):
     return messages[api_error_category(error)]
 
 
+
+def database_error_category(error):
+    """Classify database connection failures for safe user-facing handling."""
+    if isinstance(error, requests.exceptions.Timeout):
+        return "TIMEOUT"
+    if isinstance(error, (requests.exceptions.ConnectionError, ConnectionError)):
+        return "CONNECTION_ERROR"
+    return "DATABASE_ERROR"
+
+
+def friendly_database_error(error):
+    """Avoid exposing database credentials, URLs, or raw provider details."""
+    category = database_error_category(error)
+    if category == "TIMEOUT":
+        return "Database request timed out. Please retry later."
+    if category == "CONNECTION_ERROR":
+        return "Database connection failed. Paper trading data may not sync until connection is restored."
+    return "Database operation failed. Please check the database configuration."
+
 def request_json(url, params=None, timeout=15):
     """Fetch JSON from an HTTP endpoint and raise a clear error for invalid JSON."""
     response = requests.get(url, params=params, timeout=timeout)
@@ -658,6 +677,81 @@ if st.button("Run API Error Handling Test", use_container_width=True):
     else:
         st.error("API Error Handling Test FAILED. Results check karein.")
         st.dataframe(pd.DataFrame(api_test_results), use_container_width=True, hide_index=True)
+
+
+
+# Step 18.4: Simulated database connection failure test.
+st.divider()
+st.subheader("🧪 Database Connection Failure Test")
+st.caption(
+    "Yeh test sirf temporary fake database client par simulated connection failure chalata hai. "
+    "Live Supabase connection, account balance, open positions, trade history aur database records ko touch nahi karta."
+)
+
+if st.button("Run Database Connection Failure Test", use_container_width=True):
+    live_client_before = supabase_client
+    account_snapshot_before = {
+        "cash_balance": repr(st.session_state.cash_balance),
+        "open_positions": repr(st.session_state.open_positions),
+        "closed_trades": repr(st.session_state.closed_trades),
+        "next_trade_id": repr(st.session_state.next_trade_id),
+    }
+
+    class SimulatedDatabaseQuery:
+        def select(self, *_args, **_kwargs):
+            return self
+
+        def execute(self):
+            raise requests.exceptions.ConnectionError("SIMULATED database connection failure")
+
+    class SimulatedDatabaseTable:
+        def select(self, *_args, **_kwargs):
+            return SimulatedDatabaseQuery()
+
+    class SimulatedDatabaseClient:
+        def table(self, *_args, **_kwargs):
+            return SimulatedDatabaseTable()
+
+    simulated_client = SimulatedDatabaseClient()
+    handled_safely = False
+    simulated_category = None
+    simulated_message = ""
+
+    try:
+        simulated_client.table("paper_account_state").select("*").execute()
+    except Exception as simulated_error:
+        simulated_category = database_error_category(simulated_error)
+        simulated_message = friendly_database_error(simulated_error)
+        handled_safely = bool(simulated_message)
+
+    account_snapshot_after = {
+        "cash_balance": repr(st.session_state.cash_balance),
+        "open_positions": repr(st.session_state.open_positions),
+        "closed_trades": repr(st.session_state.closed_trades),
+        "next_trade_id": repr(st.session_state.next_trade_id),
+    }
+    live_client_unchanged = supabase_client is live_client_before
+    account_unchanged = account_snapshot_before == account_snapshot_after
+
+    if (
+        handled_safely
+        and simulated_category == "CONNECTION_ERROR"
+        and live_client_unchanged
+        and account_unchanged
+    ):
+        st.success(
+            "Database Connection Failure Test PASSED. Simulated connection failure safely caught; "
+            "user-friendly message generated; live Supabase client and paper account remained unchanged."
+        )
+        st.info(simulated_message)
+        st.caption("Simulation only. No live database request or database write was performed.")
+    else:
+        st.error(
+            "Database Connection Failure Test FAILED. "
+            f"Category: {simulated_category}; handled: {handled_safely}; "
+            f"live client unchanged: {live_client_unchanged}; account unchanged: {account_unchanged}."
+        )
+
 
 
 # Scanner
