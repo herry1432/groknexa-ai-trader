@@ -15,6 +15,44 @@ DAILY_LOSS_LIMIT_PERCENT = 3.0
 AUTO_STOP_LOSS_PERCENT = 2.0
 AUTO_TAKE_PROFIT_PERCENT = 4.0
 
+
+def api_error_category(error):
+    """Classify common public API failures without exposing sensitive details."""
+    if isinstance(error, requests.exceptions.Timeout):
+        return "TIMEOUT"
+    if isinstance(error, requests.exceptions.HTTPError):
+        return "HTTP_ERROR"
+    if isinstance(error, requests.exceptions.ConnectionError):
+        return "CONNECTION_ERROR"
+    if isinstance(error, ValueError):
+        return "INVALID_DATA"
+    if isinstance(error, requests.exceptions.RequestException):
+        return "REQUEST_ERROR"
+    return "UNKNOWN_ERROR"
+
+
+def friendly_api_error(error, service="Market data"):
+    """Return a short, user-friendly API error message."""
+    messages = {
+        "TIMEOUT": f"{service} request timed out. Please retry.",
+        "HTTP_ERROR": f"{service} service returned an HTTP error. Please retry later.",
+        "CONNECTION_ERROR": f"{service} connection failed. Check your internet and retry.",
+        "INVALID_DATA": f"{service} returned invalid data. Please retry later.",
+        "REQUEST_ERROR": f"{service} request failed. Please retry.",
+        "UNKNOWN_ERROR": f"{service} could not be loaded. Please retry.",
+    }
+    return messages[api_error_category(error)]
+
+
+def request_json(url, params=None, timeout=15):
+    """Fetch JSON from an HTTP endpoint and raise a clear error for invalid JSON."""
+    response = requests.get(url, params=params, timeout=timeout)
+    response.raise_for_status()
+    try:
+        return response.json()
+    except ValueError as error:
+        raise ValueError("API returned invalid JSON data.") from error
+
 st.set_page_config(page_title="GROKNEXA AI TRADER", page_icon="📈", layout="wide")
 st.markdown("""
 <style>
@@ -260,9 +298,8 @@ if not st.session_state.supabase_history_loaded:
 
 @st.cache_data(ttl=30, show_spinner=False)
 def get_ticker_data():
-    response = requests.get(f"{BASE_URL}/api/v3/ticker/24hr", timeout=15)
-    response.raise_for_status()
-    df = pd.DataFrame(response.json())
+    data = request_json(f"{BASE_URL}/api/v3/ticker/24hr", timeout=15)
+    df = pd.DataFrame(data)
     df = df[df["symbol"].isin(WATCHLIST)].copy()
     for col in ["lastPrice", "priceChangePercent", "quoteVolume"]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -271,13 +308,11 @@ def get_ticker_data():
 
 @st.cache_data(ttl=30, show_spinner=False)
 def get_klines(symbol, interval="15m", limit=100):
-    response = requests.get(
+    rows = request_json(
         f"{BASE_URL}/api/v3/klines",
         params={"symbol": symbol, "interval": interval, "limit": limit},
         timeout=15,
     )
-    response.raise_for_status()
-    rows = response.json()
     columns = [
         "time", "open", "high", "low", "close", "volume", "close_time",
         "quote_volume", "trades", "taker_base", "taker_quote", "ignore",
@@ -351,7 +386,7 @@ except Exception as error:
     tickers = pd.DataFrame()
     current_prices = {}
     market_ok = False
-    st.warning(f"Market data is temporarily unavailable: {error}")
+    st.warning(friendly_api_error(error, "Market data"))
 
 
 # SL/TP exits are evaluated against freshly fetched prices when Run scan is pressed.
@@ -581,6 +616,48 @@ if st.button("Run Maximum Positions Test", use_container_width=True):
         )
     else:
         st.error("Maximum Positions Test FAILED. Is result ko share karein.")
+
+
+# Step 18.3: Safe API error-handling test (simulated errors only).
+st.divider()
+st.subheader("🧪 API Error Handling Test")
+st.caption(
+    "Yeh test simulated API errors check karta hai. Koi real API request fail nahi ki jati, "
+    "aur paper account, open positions, trade history ya Supabase data change nahi hota."
+)
+
+if st.button("Run API Error Handling Test", use_container_width=True):
+    simulated_api_errors = [
+        ("Timeout", requests.exceptions.Timeout("simulated timeout"), "TIMEOUT"),
+        ("HTTP error", requests.exceptions.HTTPError("simulated HTTP error"), "HTTP_ERROR"),
+        ("Connection error", requests.exceptions.ConnectionError("simulated connection error"), "CONNECTION_ERROR"),
+        ("Invalid JSON/data", ValueError("simulated invalid JSON"), "INVALID_DATA"),
+        ("Other request error", requests.exceptions.RequestException("simulated request error"), "REQUEST_ERROR"),
+    ]
+    api_test_results = []
+    for test_name, simulated_error, expected_category in simulated_api_errors:
+        actual_category = api_error_category(simulated_error)
+        friendly_message = friendly_api_error(simulated_error, "Test API")
+        api_test_results.append({
+            "Test": test_name,
+            "Expected": expected_category,
+            "Actual": actual_category,
+            "Result": "PASS" if actual_category == expected_category and bool(friendly_message) else "FAIL",
+        })
+
+    if all(item["Result"] == "PASS" for item in api_test_results):
+        st.success(
+            "API Error Handling Test PASSED. Timeout, HTTP error, connection error, "
+            "invalid data aur request error safely identify ho gaye."
+        )
+        st.dataframe(pd.DataFrame(api_test_results), use_container_width=True, hide_index=True)
+        st.info(
+            "Simulation only. Koi live API request, paper trade, account balance, "
+            "open position, trade history ya database modify nahi hua."
+        )
+    else:
+        st.error("API Error Handling Test FAILED. Results check karein.")
+        st.dataframe(pd.DataFrame(api_test_results), use_container_width=True, hide_index=True)
 
 
 # Scanner
@@ -975,9 +1052,7 @@ st.caption(
 st.subheader("🤖 GROKNEXA Auto Scan Report")
 try:
     report_url = "https://raw.githubusercontent.com/herry1432/groknexa-ai-trader/main/latest_scan.json"
-    response = requests.get(report_url, timeout=15)
-    response.raise_for_status()
-    scan_data = response.json()
+    scan_data = request_json(report_url, timeout=15)
     st.json(scan_data)
 except Exception:
     st.warning("Latest scan report is not available yet.")
