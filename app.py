@@ -937,52 +937,110 @@ if st.button("Run Multi-User Isolation Simulation", use_container_width=True):
 
 
 
-# Step 19.2: Code-level multi-user database readiness audit.
+# Step 19.2: Read-only multi-user database readiness audit.
 st.divider()
 st.subheader("🔎 Multi-User Database Readiness Audit (Step 19.2)")
 st.caption(
-    "Yeh code-level audit hai. Yeh live Supabase schema ko query ya modify nahi karta. "
-    "Iska maqsad single-user persistence ke blockers ko clearly identify karna hai."
+    "Yeh audit sirf signed-in user ke records read karta hai. Koi account, position, "
+    "trade history ya database setting change nahi hoti."
 )
 
 if st.button("Run Multi-User Database Readiness Audit", use_container_width=True):
     audit_checks = [
         {
-            "Check": "Verified Supabase Auth user is required before dashboard access",
-            "Status": "IMPLEMENTED IN CODE",
-            "Finding": "Access token is verified with Supabase Auth on each app rerun.",
+            "Check": "Supabase Auth token verified for this session",
+            "Status": "PASS" if bool(auth_user_id and st.session_state.get("auth_access_token")) else "FAIL",
+            "Finding": "Current session user ID came from Supabase Auth token verification; no user-entered UID is used.",
         },
         {
-            "Check": "Account records use a unique authenticated user_id",
-            "Status": "IMPLEMENTED IN CODE; DB PENDING",
-            "Finding": "Account save/load uses user_paper_accounts and filters by verified user_id.",
-        },
-        {
-            "Check": "Closed trade records include user_id",
-            "Status": "IMPLEMENTED IN CODE; DB PENDING",
-            "Finding": "Trade records are written to user_trade_history with verified user_id.",
-        },
-        {
-            "Check": "Trade history reads are filtered by authenticated user",
-            "Status": "IMPLEMENTED IN CODE; DB PENDING",
-            "Finding": "History loads from user_trade_history filtered by verified user_id.",
-        },
-        {
-            "Check": "New tables, migration, and two-user isolation tested live",
-            "Status": "PENDING",
-            "Finding": "Run reviewed SQL, migrate the legacy owner data, then test two real Auth users.",
+            "Check": "Server-side service-role database client available",
+            "Status": "PASS" if supabase_client is not None else "FAIL",
+            "Finding": "Database client is initialized on the Streamlit server only; keep service-role credentials in Streamlit Secrets.",
         },
     ]
+
+    live_account_ok = False
+    live_history_ok = False
+    account_rows_count = 0
+    history_rows_count = 0
+    account_error = None
+    history_error = None
+
+    if auth_user_id and supabase_client is not None:
+        try:
+            account_response = (
+                supabase_client.table("user_paper_accounts")
+                .select("user_id,cash_balance,open_positions,next_trade_id")
+                .eq("user_id", auth_user_id)
+                .limit(2)
+                .execute()
+            )
+            account_rows = account_response.data or []
+            account_rows_count = len(account_rows)
+            live_account_ok = (
+                account_rows_count == 1
+                and str(account_rows[0].get("user_id")) == str(auth_user_id)
+            )
+        except Exception:
+            account_error = "Could not read this user's account row. Check table setup and database access."
+
+        try:
+            history_response = (
+                supabase_client.table("user_trade_history")
+                .select("id,user_id")
+                .eq("user_id", auth_user_id)
+                .order("id", desc=True)
+                .limit(500)
+                .execute()
+            )
+            history_rows = history_response.data or []
+            history_rows_count = len(history_rows)
+            live_history_ok = all(
+                str(row.get("user_id")) == str(auth_user_id)
+                for row in history_rows
+            )
+        except Exception:
+            history_error = "Could not read this user's trade history. Check table setup and database access."
+
+    audit_checks.extend([
+        {
+            "Check": "Live per-user account table read",
+            "Status": "PASS" if live_account_ok else "FAIL",
+            "Finding": account_error or (
+                "Exactly one account row returned for the verified user."
+                if live_account_ok else f"Expected one account row; received {account_rows_count}."
+            ),
+        },
+        {
+            "Check": "Live per-user trade-history read",
+            "Status": "PASS" if live_history_ok and auth_user_id and supabase_client is not None else "FAIL",
+            "Finding": history_error or (
+                f"Read {history_rows_count} trade-history row(s), all filtered to the verified user."
+                if live_history_ok and auth_user_id and supabase_client is not None
+                else "Trade-history query did not complete successfully."
+            ),
+        },
+        {
+            "Check": "Two separate real Auth users tested",
+            "Status": "PENDING",
+            "Finding": "Simulation passed, but a second real Auth account is still needed to verify live cross-user isolation.",
+        },
+    ])
+
     st.dataframe(pd.DataFrame(audit_checks), use_container_width=True, hide_index=True)
-    st.warning(
-        "Multi-user rollout is not yet production-ready. The new Auth and per-user code is present, "
-        "but database setup, legacy migration, and two-user live security tests are still required. "
-        "Do not onboard paying customers yet."
-    )
+    passed = sum(item["Status"] == "PASS" for item in audit_checks)
+    failed = sum(item["Status"] == "FAIL" for item in audit_checks)
+    pending = sum(item["Status"] == "PENDING" for item in audit_checks)
+    st.write(f"Audit results: {passed} PASS · {failed} FAIL · {pending} PENDING")
+    if failed:
+        st.error("Audit mein kuch checks fail hue. Real paper trading abhi pause rakhein aur error details share karein.")
+    elif pending:
+        st.warning("Current user's live database reads passed, lekin real two-user isolation abhi verify nahi hui. Paying customers onboard na karein.")
+    else:
+        st.success("All listed readiness checks passed.")
     st.info(
-        "Safe code-level audit only: this button does not query or modify Supabase. "
-        "The reviewed SQL file must be run separately, and legacy data migration must be performed "
-        "only for the confirmed owner account."
+        "Read-only audit: yeh button database mein insert, update ya delete nahi karta. "
+        "Service-role access server-side hota hai; real two-user isolation ke liye doosra Auth account zaroori hai."
     )
 
 
