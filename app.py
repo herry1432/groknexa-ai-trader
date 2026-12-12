@@ -84,7 +84,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("🟢 GROKNEXA AI TRADER")
-st.caption("Multi-agent crypto research dashboard · PAPER TRADING ONLY · No exchange account or API key required")
+st.caption("Multi-agent crypto research dashboard · PAPER TRADING ONLY · Individual account login · No exchange account or API key required")
 
 defaults = {
     "scan_history": [],
@@ -104,20 +104,136 @@ for key, value in defaults.items():
     if key not in st.session_state:
         st.session_state[key] = value.copy() if isinstance(value, list) else value
 
-# Secure server-side Supabase persistence. Never put credentials in this file.
+# Authentication is verified with the user's access token before any service-role
+# database operation. Service-role credentials remain server-side only.
 supabase_client = None
 supabase_error = None
+auth_client = None
+auth_user_id = None
 try:
     from supabase import create_client
 
     supabase_url = st.secrets.get("SUPABASE_URL", os.getenv("SUPABASE_URL"))
+    supabase_anon_key = st.secrets.get("SUPABASE_ANON_KEY", os.getenv("SUPABASE_ANON_KEY"))
     supabase_service_key = st.secrets.get(
         "SUPABASE_SERVICE_ROLE_KEY", os.getenv("SUPABASE_SERVICE_ROLE_KEY")
     )
-    if supabase_url and supabase_service_key:
-        supabase_client = create_client(supabase_url, supabase_service_key)
-except Exception as error:
-    supabase_error = str(error)
+    if supabase_url and supabase_anon_key:
+        auth_client = create_client(supabase_url, supabase_anon_key)
+    if not supabase_url or not supabase_anon_key or not supabase_service_key:
+        supabase_error = "Supabase configuration is incomplete. Check the three required Streamlit Secrets."
+except Exception:
+    supabase_error = "Supabase client could not be initialized. Check the app dependencies and Secrets."
+
+
+def _response_value(response, key):
+    """Read supabase-py response fields across supported response object shapes."""
+    if isinstance(response, dict):
+        return response.get(key)
+    return getattr(response, key, None)
+
+
+def _activate_authenticated_session(session):
+    token = _response_value(session, "access_token")
+    if not token:
+        return False
+    try:
+        verified = auth_client.auth.get_user(token)
+        user = _response_value(verified, "user")
+        user_id = _response_value(user, "id") if user else None
+        if not user_id:
+            return False
+        st.session_state.auth_access_token = token
+        st.session_state.auth_user_id = str(user_id)
+        st.session_state.paper_account_loaded = False
+        st.session_state.supabase_history_loaded = False
+        st.session_state.closed_trades = []
+        st.session_state.open_positions = []
+        st.session_state.cash_balance = STARTING_BALANCE
+        st.session_state.next_trade_id = 1
+        return True
+    except Exception:
+        return False
+
+
+# Verify the token on every Streamlit rerun. Never trust a user-entered UID.
+if auth_client is not None and st.session_state.get("auth_access_token"):
+    try:
+        verified = auth_client.auth.get_user(st.session_state.auth_access_token)
+        verified_user = _response_value(verified, "user")
+        auth_user_id = _response_value(verified_user, "id") if verified_user else None
+        if auth_user_id:
+            auth_user_id = str(auth_user_id)
+        else:
+            st.session_state.pop("auth_access_token", None)
+            st.session_state.pop("auth_user_id", None)
+    except Exception:
+        st.session_state.pop("auth_access_token", None)
+        st.session_state.pop("auth_user_id", None)
+
+if auth_user_id:
+    if st.button("Log out", key="groknexa_logout"):
+        st.session_state.pop("auth_access_token", None)
+        st.session_state.pop("auth_user_id", None)
+        st.session_state.paper_account_loaded = False
+        st.session_state.supabase_history_loaded = False
+        st.rerun()
+    if supabase_service_key:
+        try:
+            supabase_client = create_client(supabase_url, supabase_service_key)
+        except Exception:
+            supabase_error = "Secure database connection could not be initialized."
+else:
+    st.subheader("🔐 GROKNEXA Account Login")
+    st.caption("Create your own account or sign in. Each account has separate paper-trading data.")
+    if not auth_client:
+        st.error(supabase_error or "Supabase Auth is not configured.")
+        st.info("Required Streamlit Secrets: SUPABASE_URL, SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY.")
+        st.stop()
+    login_tab, signup_tab = st.tabs(["Login", "Create account"])
+    with login_tab:
+        with st.form("groknexa_login_form"):
+            login_email = st.text_input("Email", key="login_email")
+            login_password = st.text_input("Password", type="password", key="login_password")
+            login_submit = st.form_submit_button("Login", use_container_width=True)
+        if login_submit:
+            try:
+                result = auth_client.auth.sign_in_with_password({"email": login_email.strip(), "password": login_password})
+                session = _response_value(result, "session")
+                if session and _activate_authenticated_session(session):
+                    st.success("Login successful.")
+                    st.rerun()
+                else:
+                    st.error("Login could not be completed. Check your email, password, and email confirmation.")
+            except Exception:
+                st.error("Login failed. Check your email, password, and email confirmation.")
+    with signup_tab:
+        with st.form("groknexa_signup_form"):
+            signup_email = st.text_input("Email", key="signup_email")
+            signup_password = st.text_input("Password (at least 8 characters)", type="password", key="signup_password")
+            signup_confirm = st.text_input("Confirm password", type="password", key="signup_confirm_password")
+            signup_submit = st.form_submit_button("Create account", use_container_width=True)
+        if signup_submit:
+            if not signup_email.strip() or len(signup_password) < 8:
+                st.error("Enter a valid email and a password with at least 8 characters.")
+            elif signup_password != signup_confirm:
+                st.error("Passwords do not match.")
+            else:
+                try:
+                    result = auth_client.auth.sign_up({"email": signup_email.strip(), "password": signup_password})
+                    session = _response_value(result, "session")
+                    if session and _activate_authenticated_session(session):
+                        st.success("Account created and signed in.")
+                        st.rerun()
+                    else:
+                        st.success("Account created. Check your email, confirm your address, then return here to log in.")
+                except Exception:
+                    st.error("Account could not be created. The email may already be registered, or Auth settings need checking.")
+    st.stop()
+
+if auth_user_id and supabase_client is None:
+    st.error("Secure database is unavailable. Paper trading is paused until the database connection is restored.")
+    st.stop()
 
 
 def save_paper_account_state():
@@ -126,18 +242,18 @@ def save_paper_account_state():
         return False
     try:
         account = {
-            "id": 1,
+            "user_id": auth_user_id,
             "cash_balance": float(st.session_state.cash_balance),
             "open_positions": st.session_state.open_positions,
             "next_trade_id": int(st.session_state.next_trade_id),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
-        supabase_client.table("paper_account_state").upsert(
-            account, on_conflict="id"
+        supabase_client.table("user_paper_accounts").upsert(
+            account, on_conflict="user_id"
         ).execute()
         return True
     except Exception as error:
-        st.warning(f"Paper account save issue: {error}")
+        st.warning("Paper account could not be saved. Please retry after checking the database connection.")
         return False
 
 
@@ -150,9 +266,9 @@ def load_paper_account_state():
         return
     try:
         response = (
-            supabase_client.table("paper_account_state")
+            supabase_client.table("user_paper_accounts")
             .select("*")
-            .eq("id", 1)
+            .eq("user_id", auth_user_id)
             .limit(1)
             .execute()
         )
@@ -163,10 +279,12 @@ def load_paper_account_state():
             st.session_state.open_positions = account["open_positions"] or []
             st.session_state.next_trade_id = int(account["next_trade_id"])
         else:
-            save_paper_account_state()
+            if not save_paper_account_state():
+                raise RuntimeError("Could not initialize the user's paper account.")
         st.session_state.paper_account_loaded = True
-    except Exception as error:
-        st.warning(f"Paper account loading issue: {error}")
+    except Exception:
+        st.error("Paper account could not be loaded or initialized. Trading is paused to protect your data. Check that the reviewed database SQL has been run.")
+        st.stop()
 
 
 def persist_closed_trade(trade):
@@ -175,6 +293,7 @@ def persist_closed_trade(trade):
         return False
     try:
         row = {
+            "user_id": auth_user_id,
             "symbol": str(trade.get("symbol", "")),
             "side": str(trade.get("side", "LONG")),
             "entry_price": float(trade.get("entry_price", 0)),
@@ -186,10 +305,10 @@ def persist_closed_trade(trade):
             "opened_at": trade.get("opened_at"),
             "closed_at": trade.get("closed_at"),
         }
-        supabase_client.table("trade_history").insert(row).execute()
+        supabase_client.table("user_trade_history").insert(row).execute()
         return True
     except Exception as error:
-        st.warning(f"Supabase save failed. Trade remains in this app session. Details: {error}")
+        st.warning("Supabase save failed. The trade remains in this app session; please retry after checking the database connection.")
         return False
 
 
@@ -292,8 +411,9 @@ if not st.session_state.supabase_history_loaded:
     if supabase_client is not None:
         try:
             response = (
-                supabase_client.table("trade_history")
+                supabase_client.table("user_trade_history")
                 .select("*")
+                .eq("user_id", auth_user_id)
                 .order("id", desc=True)
                 .limit(500)
                 .execute()
@@ -311,8 +431,9 @@ if not st.session_state.supabase_history_loaded:
                 "opened_at": row.get("opened_at") or "",
                 "closed_at": row.get("closed_at") or "",
             } for row in saved_rows]
-        except Exception as error:
-            supabase_error = str(error)
+        except Exception:
+            st.error("Trade history could not be loaded. Trading is paused to avoid showing incomplete account records.")
+            st.stop()
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -757,10 +878,10 @@ if st.button("Run Database Connection Failure Test", use_container_width=True):
 # Step 19.1: Simulated multi-user account isolation design test.
 st.divider()
 st.subheader("🧪 Multi-User Account Isolation Test (Step 19.1)")
-st.warning(
-    "Important: Current live app abhi single shared paper account use karti hai. "
-    "Yeh test sirf fake sample records par isolation logic demonstrate karta hai; "
-    "yeh live multi-user authentication ya database security enable nahi karta."
+st.info(
+    "Yeh test sirf fake sample records par isolation logic demonstrate karta hai. "
+    "Live login aur per-user table access alag code path mein implement kiye gaye hain; "
+    "database schema aur two-user live verification abhi pending hain."
 )
 st.caption(
     "Test do fake users ke account aur trade records ko user_id ke zariye alag karta hai. "
@@ -808,9 +929,9 @@ if st.button("Run Multi-User Isolation Simulation", use_container_width=True):
         st.error("Multi-User Isolation Simulation FAILED. Review the checks below.")
     st.dataframe(pd.DataFrame(checks), use_container_width=True, hide_index=True)
     st.info(
-        "Simulation only: no login was created, no live Supabase query or write was made, "
-        "and the current shared live account was not changed. A real multi-user rollout "
-        "still requires Supabase Auth, user_id columns, per-user queries, and Row Level Security (RLS)."
+        "Simulation only: no live Supabase query or write was made. Live multi-user operation "
+        "still requires the new per-user tables to be created, legacy data migration to be reviewed, "
+        "and testing with two real Auth users."
     )
 
 
@@ -827,40 +948,41 @@ st.caption(
 if st.button("Run Multi-User Database Readiness Audit", use_container_width=True):
     audit_checks = [
         {
+            "Check": "Verified Supabase Auth user is required before dashboard access",
+            "Status": "IMPLEMENTED IN CODE",
+            "Finding": "Access token is verified with Supabase Auth on each app rerun.",
+        },
+        {
             "Check": "Account records use a unique authenticated user_id",
-            "Status": "BLOCKED",
-            "Finding": "Current save/load code uses a shared account row with id=1.",
+            "Status": "IMPLEMENTED IN CODE; DB PENDING",
+            "Finding": "Account save/load uses user_paper_accounts and filters by verified user_id.",
         },
         {
             "Check": "Closed trade records include user_id",
-            "Status": "BLOCKED",
-            "Finding": "Current trade_history insert does not include user_id.",
-        },
-        {
-            "Check": "Account reads are filtered by authenticated user",
-            "Status": "BLOCKED",
-            "Finding": "Current account load filters by id=1, not by an authenticated user.",
+            "Status": "IMPLEMENTED IN CODE; DB PENDING",
+            "Finding": "Trade records are written to user_trade_history with verified user_id.",
         },
         {
             "Check": "Trade history reads are filtered by authenticated user",
-            "Status": "BLOCKED",
-            "Finding": "Current history load selects trade_history rows without a user filter.",
+            "Status": "IMPLEMENTED IN CODE; DB PENDING",
+            "Finding": "History loads from user_trade_history filtered by verified user_id.",
         },
         {
-            "Check": "Supabase Auth and per-user RLS policies are implemented and verified",
-            "Status": "NOT VERIFIED",
-            "Finding": "This app code does not implement or verify customer authentication and RLS policies.",
+            "Check": "New tables, migration, and two-user isolation tested live",
+            "Status": "PENDING",
+            "Finding": "Run reviewed SQL, migrate the legacy owner data, then test two real Auth users.",
         },
     ]
     st.dataframe(pd.DataFrame(audit_checks), use_container_width=True, hide_index=True)
-    st.error(
-        "Multi-user production readiness: NOT READY. The current app still uses a shared paper account. "
-        "Do not onboard paying customers or store multiple customers' trading data in this setup."
+    st.warning(
+        "Multi-user rollout is not yet production-ready. The new Auth and per-user code is present, "
+        "but database setup, legacy migration, and two-user live security tests are still required. "
+        "Do not onboard paying customers yet."
     )
     st.info(
-        "Safe code-level audit only: no Supabase query, migration, table change, account update, "
-        "or trade-history write was performed. The actual Supabase table definitions and RLS policies "
-        "must be reviewed separately before a migration is planned."
+        "Safe code-level audit only: this button does not query or modify Supabase. "
+        "The reviewed SQL file must be run separately, and legacy data migration must be performed "
+        "only for the confirmed owner account."
     )
 
 
@@ -1222,12 +1344,7 @@ else:
     st.info("No open paper positions.")
 
 st.subheader("Closed trade history")
-if supabase_client is None:
-    st.info(
-        "Database saving is not active. Add SUPABASE_SERVICE_ROLE_KEY to Streamlit Cloud Secrets "
-        "to enable permanent saving. Never put this key in GitHub code or share it."
-    )
-elif supabase_error:
+if supabase_error:
     st.warning(f"Supabase connection issue: {supabase_error}")
 
 if st.session_state.closed_trades:
