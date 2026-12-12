@@ -173,6 +173,11 @@ if auth_client is not None and st.session_state.get("auth_access_token"):
 
 if auth_user_id:
     if st.button("Log out", key="groknexa_logout"):
+        try:
+            if auth_client is not None:
+                auth_client.auth.sign_out()
+        except Exception:
+            pass
         st.session_state.pop("auth_access_token", None)
         st.session_state.pop("auth_user_id", None)
         st.session_state.paper_account_loaded = False
@@ -288,7 +293,7 @@ def load_paper_account_state():
 
 
 def persist_closed_trade(trade):
-    """Save one closed paper trade to Supabase."""
+    """Legacy insert helper retained for diagnostics; live closes use the atomic RPC below."""
     if supabase_client is None:
         return False
     try:
@@ -307,10 +312,41 @@ def persist_closed_trade(trade):
         }
         supabase_client.table("user_trade_history").insert(row).execute()
         return True
-    except Exception as error:
-        st.warning("Supabase save failed. The trade remains in this app session; please retry after checking the database connection.")
+    except Exception:
         return False
 
+
+def persist_close_transaction(trade, new_open_positions, new_cash_balance, next_trade_id):
+    """Atomically save a closed trade and its matching account state via a DB RPC."""
+    if supabase_client is None or not auth_user_id:
+        return False
+    try:
+        payload = {
+            "symbol": str(trade.get("symbol", "")),
+            "side": str(trade.get("side", "LONG")),
+            "entry_price": float(trade.get("entry_price", 0)),
+            "exit_price": float(trade.get("exit_price", 0)),
+            "quantity": float(trade.get("quantity", 0)),
+            "pnl": float(trade.get("pnl_usdt", 0)),
+            "status": "CLOSED",
+            "exit_reason": str(trade.get("exit_reason", "")),
+            "opened_at": trade.get("opened_at"),
+            "closed_at": trade.get("closed_at"),
+        }
+        response = supabase_client.rpc("close_user_paper_trade", {
+            "p_user_id": auth_user_id,
+            "p_app_trade_id": int(trade.get("trade_id")),
+            "p_cash_balance": float(new_cash_balance),
+            "p_open_positions": new_open_positions,
+            "p_next_trade_id": int(next_trade_id),
+            "p_trade": payload,
+        }).execute()
+        result = response.data
+        if isinstance(result, list) and result:
+            result = result[0]
+        return result is True or result in ("CLOSED", "ALREADY_CLOSED")
+    except Exception:
+        return False
 
 def close_paper_position_in_state(open_positions, closed_trades, cash_balance, trade_id, exit_price, exit_reason):
     """Shared, side-effect-limited paper close routine; caller decides whether to persist."""
@@ -361,47 +397,45 @@ def paper_trade_block_reason(
 
 
 def process_sl_tp_exits(prices):
-    """Close triggered paper positions using the same shared close routine as manual/test flows."""
+    """Persist each exit atomically before changing the visible session state."""
     closed_now = []
     for position in list(st.session_state.open_positions):
         symbol = position.get("symbol")
         price = prices.get(symbol)
         if price is None or price <= 0:
             continue
-
         entry = float(position.get("entry_price") or 0)
         quantity = float(position.get("quantity") or 0)
         if entry <= 0 or quantity <= 0:
             continue
-
         stop_price = float(position.get("stop_loss") or entry * (1 - AUTO_STOP_LOSS_PERCENT / 100))
         target_price = float(position.get("take_profit") or entry * (1 + AUTO_TAKE_PROFIT_PERCENT / 100))
-        position["stop_loss"] = stop_price
-        position["take_profit"] = target_price
-        position["mark_price"] = float(price)
-
         reason = "STOP LOSS" if float(price) <= stop_price else (
             "TAKE PROFIT" if float(price) >= target_price else None
         )
         if reason is None:
+            position["stop_loss"] = stop_price
+            position["take_profit"] = target_price
+            position["mark_price"] = float(price)
             continue
-
-        new_open, new_closed, new_cash, closed_trade = close_paper_position_in_state(
-            st.session_state.open_positions,
-            st.session_state.closed_trades,
-            st.session_state.cash_balance,
-            position["trade_id"],
-            float(price),
-            reason,
-        )
-        st.session_state.open_positions = new_open
-        st.session_state.closed_trades = new_closed
-        st.session_state.cash_balance = new_cash
-        persist_closed_trade(closed_trade)
-        closed_now.append(f"{symbol}: {reason} ({closed_trade['pnl_usdt']:+.2f} USDT)")
-
-    if closed_now:
-        save_paper_account_state()
+        try:
+            new_open, new_closed, new_cash, closed_trade = close_paper_position_in_state(
+                st.session_state.open_positions,
+                st.session_state.closed_trades,
+                st.session_state.cash_balance,
+                position["trade_id"], float(price), reason,
+            )
+            if not persist_close_transaction(
+                closed_trade, new_open, new_cash, st.session_state.next_trade_id
+            ):
+                st.error(f"{symbol}: exit was NOT applied because secure database save failed. Position remains open.")
+                continue
+            st.session_state.open_positions = new_open
+            st.session_state.closed_trades = new_closed
+            st.session_state.cash_balance = new_cash
+            closed_now.append(f"{symbol}: {reason} ({closed_trade['pnl_usdt']:+.2f} USDT)")
+        except Exception:
+            st.error(f"{symbol}: exit could not be completed safely. Position remains open.")
     return closed_now
 
 load_paper_account_state()
@@ -420,7 +454,7 @@ if not st.session_state.supabase_history_loaded:
             )
             saved_rows = response.data or []
             st.session_state.closed_trades = [{
-                "trade_id": row.get("id"),
+                "trade_id": row.get("app_trade_id") or row.get("id"),
                 "symbol": row.get("symbol"),
                 "side": row.get("side") or "LONG",
                 "entry_price": float(row.get("entry_price") or 0),
@@ -1102,6 +1136,9 @@ if run_scan:
 
     auto_opened = []
     if st.session_state.auto_trading_enabled:
+        auto_before_cash = float(st.session_state.cash_balance)
+        auto_before_positions = [dict(p) for p in st.session_state.open_positions]
+        auto_before_next_id = int(st.session_state.next_trade_id)
         current_equity = st.session_state.cash_balance + sum(
             p["quantity"] * current_prices.get(p["symbol"], p["mark_price"])
             for p in st.session_state.open_positions
@@ -1160,14 +1197,20 @@ if run_scan:
                     for p in st.session_state.open_positions
                 )
 
-        if auto_opened:
-            save_paper_account_state()
+        auto_save_failed = bool(auto_opened and not save_paper_account_state())
+        if auto_save_failed:
+            st.session_state.cash_balance = auto_before_cash
+            st.session_state.open_positions = auto_before_positions
+            st.session_state.next_trade_id = auto_before_next_id
+            auto_opened = []
 
     if st.session_state.auto_trading_enabled:
-        status.success(
-            "Scan completed. Auto paper trades opened: "
-            + (", ".join(auto_opened) if auto_opened else "none")
-        )
+        if auto_save_failed:
+            status.error("Auto trades were rolled back because the secure database save failed.")
+        elif auto_opened:
+            status.success("Scan completed. Auto paper trades opened and saved: " + ", ".join(auto_opened))
+        else:
+            status.success("Scan completed. No auto paper trades were opened.")
     else:
         status.success("Scan completed.")
 
@@ -1252,14 +1295,22 @@ else:
                     "risk_budget_usdt": risk_budget,
                     "opened_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
                 }
+                previous_cash = float(st.session_state.cash_balance)
+                previous_positions = [dict(p) for p in st.session_state.open_positions]
+                previous_next_id = int(st.session_state.next_trade_id)
                 st.session_state.cash_balance -= notional
                 st.session_state.open_positions.append(trade)
                 st.session_state.next_trade_id += 1
-                save_paper_account_state()
-                st.success(
-                    f"Paper position opened: {selected_symbol} at {entry:.8g} USDT. "
-                    f"Position size: ${notional:,.2f}; estimated risk budget: ${risk_budget:,.2f}."
-                )
+                if save_paper_account_state():
+                    st.success(
+                        f"Paper position opened and saved: {selected_symbol} at {entry:.8g} USDT. "
+                        f"Position size: ${notional:,.2f}; estimated risk budget: ${risk_budget:,.2f}."
+                    )
+                else:
+                    st.session_state.cash_balance = previous_cash
+                    st.session_state.open_positions = previous_positions
+                    st.session_state.next_trade_id = previous_next_id
+                    st.error("Position was not opened because the secure database save failed. No trade was applied.")
 
 
 # Safe SL/TP test lab: simulates exits on a copy and never changes real positions.
@@ -1391,13 +1442,16 @@ if st.session_state.open_positions:
             exit_price,
             "MANUAL CLOSE",
         )
-        st.session_state.open_positions = new_open
-        st.session_state.closed_trades = new_closed
-        st.session_state.cash_balance = new_cash
-        persist_closed_trade(closed_trade)
-        save_paper_account_state()
-        st.success(f"Paper position closed. P&L: {closed_trade['pnl_usdt']:+.2f} USDT")
-        st.rerun()
+        if persist_close_transaction(
+            closed_trade, new_open, new_cash, st.session_state.next_trade_id
+        ):
+            st.session_state.open_positions = new_open
+            st.session_state.closed_trades = new_closed
+            st.session_state.cash_balance = new_cash
+            st.success(f"Paper position closed and saved securely. P&L: {closed_trade['pnl_usdt']:+.2f} USDT")
+            st.rerun()
+        else:
+            st.error("Close was not applied because the secure database transaction failed. Your position remains open; please retry later.")
 else:
     st.info("No open paper positions.")
 
