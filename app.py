@@ -1523,6 +1523,103 @@ if st.session_state.closed_trades:
 else:
     st.info("Closed paper trades will appear here.")
 
+# Step 19.4: Live idempotent duplicate-close verification.
+st.divider()
+st.subheader("🧪 Duplicate-Close Protection Test (Step 19.4)")
+st.caption(
+    "This test replays the RPC for an already-closed trade belonging to the signed-in user. "
+    "The SQL function should return ALREADY_CLOSED before any write; the app then reloads "
+    "the authoritative account and history. It never closes an open position."
+)
+
+if st.button("Run Safe Duplicate-Close Verification", key="safe_duplicate_close_test"):
+    try:
+        existing_rows = (
+            supabase_client.table("user_trade_history")
+            .select("*")
+            .eq("user_id", auth_user_id)
+            .not_.is_("app_trade_id", "null")
+            .order("id", desc=True)
+            .limit(1)
+            .execute()
+        ).data or []
+        if not existing_rows:
+            st.warning(
+                "No closed trade with app_trade_id is available for this account. "
+                "Use the test account that completed the recent paper BUY/CLOSE test."
+            )
+        else:
+            row = existing_rows[0]
+            trade_id = int(row["app_trade_id"])
+            account_before = (
+                supabase_client.table("user_paper_accounts")
+                .select("cash_balance,open_positions,next_trade_id")
+                .eq("user_id", auth_user_id).limit(1).execute()
+            ).data or []
+            history_before = (
+                supabase_client.table("user_trade_history")
+                .select("id")
+                .eq("user_id", auth_user_id)
+                .eq("app_trade_id", trade_id).execute()
+            ).data or []
+            replay_payload = {
+                "symbol": str(row.get("symbol") or ""),
+                "side": str(row.get("side") or "LONG"),
+                "entry_price": float(row.get("entry_price") or 0),
+                "exit_price": float(row.get("exit_price") or 0),
+                "quantity": float(row.get("quantity") or 0),
+                "pnl": float(row.get("pnl") or 0),
+                "status": "CLOSED",
+                "exit_reason": str(row.get("exit_reason") or ""),
+                "opened_at": row.get("opened_at"),
+                "closed_at": row.get("closed_at"),
+            }
+            account = account_before[0] if account_before else {}
+            replay_response = supabase_client.rpc("close_user_paper_trade", {
+                "p_user_id": auth_user_id,
+                "p_app_trade_id": trade_id,
+                "p_cash_balance": float(account.get("cash_balance") or 0),
+                "p_open_positions": account.get("open_positions") or [],
+                "p_next_trade_id": int(account.get("next_trade_id") or 1),
+                "p_trade": replay_payload,
+            }).execute()
+            replay_result = replay_response.data
+            if isinstance(replay_result, list) and replay_result:
+                replay_result = replay_result[0]
+            refreshed = (
+                replay_result == "ALREADY_CLOSED"
+                and refresh_authoritative_account_state()
+            )
+            account_after = (
+                supabase_client.table("user_paper_accounts")
+                .select("cash_balance,open_positions,next_trade_id")
+                .eq("user_id", auth_user_id).limit(1).execute()
+            ).data or []
+            history_after = (
+                supabase_client.table("user_trade_history")
+                .select("id")
+                .eq("user_id", auth_user_id)
+                .eq("app_trade_id", trade_id).execute()
+            ).data or []
+            unchanged = account_before == account_after and len(history_before) == len(history_after) == 1
+            if refreshed and unchanged:
+                st.success(
+                    f"Duplicate-Close Verification PASSED. RPC returned ALREADY_CLOSED; "
+                    f"trade ID {trade_id} still has exactly one history row; account state unchanged and refreshed."
+                )
+            else:
+                st.error(
+                    "Duplicate-Close Verification FAILED or could not be confirmed. "
+                    f"RPC result: {replay_result}; refreshed: {refreshed}; "
+                    f"account/history unchanged: {unchanged}. Stop paper trading and share this message."
+                )
+    except Exception:
+        st.error(
+            "Duplicate-Close Verification could not complete. No open position was intentionally closed. "
+            "Check the database connection and share this message."
+        )
+
+
 st.caption(
     "Important: Educational simulator only. Signals can be wrong; no guaranteed returns. "
     "Paper trades are long-only and use public market prices. Closed trade history and paper account "
