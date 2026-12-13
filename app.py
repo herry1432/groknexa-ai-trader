@@ -316,8 +316,47 @@ def persist_closed_trade(trade):
         return False
 
 
+def refresh_authoritative_account_state():
+    """Reload this authenticated user's saved account and history after an idempotent retry."""
+    if supabase_client is None or not auth_user_id:
+        return False
+    try:
+        account_response = (
+            supabase_client.table("user_paper_accounts")
+            .select("cash_balance,open_positions,next_trade_id")
+            .eq("user_id", auth_user_id).limit(1).execute()
+        )
+        accounts = account_response.data or []
+        if not accounts:
+            return False
+        account = accounts[0]
+        history_response = (
+            supabase_client.table("user_trade_history")
+            .select("*").eq("user_id", auth_user_id)
+            .order("id", desc=True).limit(500).execute()
+        )
+        rows = history_response.data or []
+        st.session_state.cash_balance = float(account["cash_balance"])
+        st.session_state.open_positions = account["open_positions"] or []
+        st.session_state.next_trade_id = int(account["next_trade_id"])
+        st.session_state.closed_trades = [{
+            "trade_id": row.get("app_trade_id") or row.get("id"),
+            "symbol": row.get("symbol"), "side": row.get("side") or "LONG",
+            "entry_price": float(row.get("entry_price") or 0),
+            "exit_price": float(row.get("exit_price") or 0),
+            "quantity": float(row.get("quantity") or 0),
+            "pnl_usdt": float(row.get("pnl") or 0),
+            "exit_reason": row.get("exit_reason") or "",
+            "opened_at": row.get("opened_at") or "",
+            "closed_at": row.get("closed_at") or "",
+        } for row in rows]
+        return True
+    except Exception:
+        return False
+
+
 def persist_close_transaction(trade, new_open_positions, new_cash_balance, next_trade_id):
-    """Atomically save a closed trade and its matching account state via a DB RPC."""
+    """Atomically save a close; on duplicate retry, reload DB truth instead of applying stale local state."""
     if supabase_client is None or not auth_user_id:
         return False
     try:
@@ -344,7 +383,9 @@ def persist_close_transaction(trade, new_open_positions, new_cash_balance, next_
         result = response.data
         if isinstance(result, list) and result:
             result = result[0]
-        return result is True or result in ("CLOSED", "ALREADY_CLOSED")
+        if result == "ALREADY_CLOSED":
+            return "ALREADY_CLOSED" if refresh_authoritative_account_state() else False
+        return result is True or result == "CLOSED"
     except Exception:
         return False
 
@@ -425,9 +466,13 @@ def process_sl_tp_exits(prices):
                 st.session_state.cash_balance,
                 position["trade_id"], float(price), reason,
             )
-            if not persist_close_transaction(
+            close_result = persist_close_transaction(
                 closed_trade, new_open, new_cash, st.session_state.next_trade_id
-            ):
+            )
+            if close_result == "ALREADY_CLOSED":
+                st.info(f"{symbol}: this close was already recorded. Account refreshed from the database.")
+                st.rerun()
+            if not close_result:
                 st.error(f"{symbol}: exit was NOT applied because secure database save failed. Position remains open.")
                 continue
             st.session_state.open_positions = new_open
@@ -1442,9 +1487,13 @@ if st.session_state.open_positions:
             exit_price,
             "MANUAL CLOSE",
         )
-        if persist_close_transaction(
+        close_result = persist_close_transaction(
             closed_trade, new_open, new_cash, st.session_state.next_trade_id
-        ):
+        )
+        if close_result == "ALREADY_CLOSED":
+            st.success("This position was already closed and recorded. Account refreshed from the database.")
+            st.rerun()
+        if close_result:
             st.session_state.open_positions = new_open
             st.session_state.closed_trades = new_closed
             st.session_state.cash_balance = new_cash
