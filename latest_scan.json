@@ -1,63 +1,63 @@
 {
   "scanner": "GROKNEXA AI TRADER scheduled research scan",
-  "scanned_at": "2026-12-16 23:26:05 UTC",
+  "scanned_at": "2026-12-17 03:22:35 UTC",
   "interval": "15m",
   "mode": "RESEARCH_ONLY",
   "real_exchange_orders": false,
   "results": [
     {
       "symbol": "BTCUSDT",
-      "price": 44176.22,
+      "price": 44823.59,
       "signal": "WAIT",
-      "rsi": 68.95,
+      "rsi": 66.8,
       "trend": "Bullish",
       "risk": "CAUTION",
-      "reason": "EMA trend up; RSI 68.9; volume below average"
+      "reason": "EMA trend up; RSI 66.8; volume below average"
     },
     {
       "symbol": "ETHUSDT",
-      "price": 1359.66,
+      "price": 1392.35,
       "signal": "WAIT",
-      "rsi": 62.55,
+      "rsi": 75.78,
       "trend": "Bullish",
       "risk": "CAUTION",
-      "reason": "EMA trend up; RSI 62.6; volume below average"
+      "reason": "EMA trend up; RSI 75.8; volume below average"
     },
     {
       "symbol": "BNBUSDT",
-      "price": 430.09,
+      "price": 434.13,
       "signal": "WAIT",
-      "rsi": 73.81,
+      "rsi": 61.61,
       "trend": "Bullish",
       "risk": "CAUTION",
-      "reason": "EMA trend up; RSI 73.8; volume below average"
+      "reason": "EMA trend up; RSI 61.6; volume below average"
     },
     {
       "symbol": "SOLUSDT",
-      "price": 54.4,
+      "price": 55.21,
       "signal": "WAIT",
-      "rsi": 78.57,
+      "rsi": 76.04,
       "trend": "Bullish",
       "risk": "CAUTION",
-      "reason": "EMA trend up; RSI 78.6; volume below average"
+      "reason": "EMA trend up; RSI 76.0; volume below average"
     },
     {
       "symbol": "XRPUSDT",
-      "price": 0.7345,
+      "price": 0.7405,
       "signal": "WAIT",
-      "rsi": 56.7,
+      "rsi": 64.56,
       "trend": "Bullish",
       "risk": "CAUTION",
-      "reason": "EMA trend up; RSI 56.7; volume below average"
+      "reason": "EMA trend up; RSI 64.6; volume below average"
     },
     {
       "symbol": "DOGEUSDT",
-      "price": 0.04407,
+      "price": 0.04467,
       "signal": "WAIT",
-      "rsi": 65.94,
+      "rsi": 69.48,
       "trend": "Bullish",
       "risk": "CAUTION",
-      "reason": "EMA trend up; RSI 65.9; volume below average"
+      "reason": "EMA trend up; RSI 69.5; volume below average"
     }
   ]
 }
