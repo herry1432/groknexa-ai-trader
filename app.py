@@ -563,18 +563,45 @@ def analyse_symbol(symbol):
     df["ema9"] = df.close.ewm(span=9, adjust=False).mean()
     df["ema21"] = df.close.ewm(span=21, adjust=False).mean()
     df["rsi"] = rsi(df.close)
+    df["macd"] = df.close.ewm(span=12, adjust=False).mean() - df.close.ewm(
+        span=26, adjust=False
+    ).mean()
+    df["macd_signal"] = df.macd.ewm(span=9, adjust=False).mean()
+    previous_close = df.close.shift(1)
+    true_range = pd.concat(
+        [
+            df.high - df.low,
+            (df.high - previous_close).abs(),
+            (df.low - previous_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    df["atr"] = true_range.rolling(14).mean()
+
     last = df.iloc[-1]
     average_volume = df.volume.iloc[-21:-1].mean()
-    volume_ok = bool(last.volume >= average_volume) if pd.notna(average_volume) else False
+    relative_volume = last.volume / average_volume if average_volume > 0 else 0
+    volume_ok = bool(relative_volume >= 1.2) if pd.notna(relative_volume) else False
     trend_up = bool(last.ema9 > last.ema21)
-    momentum_ok = bool(pd.notna(last.rsi) and 45 <= last.rsi <= 70)
+    momentum_ok = bool(pd.notna(last.rsi) and 50 <= last.rsi <= 70)
+    macd_bullish = bool(last.macd > last.macd_signal)
+    atr_percent = last.atr / last.close * 100 if last.close > 0 else float("nan")
+    atr_ok = bool(pd.notna(atr_percent) and 0.2 <= atr_percent <= 5)
     one_candle_move = abs(float(last.close / df.close.iloc[-2] - 1))
-    risk = "PASS" if volume_ok and one_candle_move < 0.06 else "CAUTION"
-    signal = "BUY WATCH" if trend_up and momentum_ok and volume_ok and risk == "PASS" else "WAIT"
+    candle_move_ok = one_candle_move < 0.06
+    risk = "PASS" if atr_ok and candle_move_ok else "CAUTION"
+    signal = (
+        "BUY WATCH"
+        if trend_up and momentum_ok and volume_ok and macd_bullish and risk == "PASS"
+        else "WAIT"
+    )
     reasons = [
         "EMA trend up" if trend_up else "EMA trend not up",
-        f"RSI {last.rsi:.1f}" if pd.notna(last.rsi) else "RSI unavailable",
-        "volume above average" if volume_ok else "volume below average",
+        f"RSI {last.rsi:.1f} (50-70)" if pd.notna(last.rsi) else "RSI unavailable",
+        f"relative volume {relative_volume:.2f}x" if pd.notna(relative_volume) else "relative volume unavailable",
+        "MACD bullish" if macd_bullish else "MACD not bullish",
+        f"ATR {atr_percent:.2f}%" if pd.notna(atr_percent) else "ATR unavailable",
+        "single-candle move below 6%" if candle_move_ok else "single-candle move at least 6%",
     ]
     return {
         "symbol": symbol,
