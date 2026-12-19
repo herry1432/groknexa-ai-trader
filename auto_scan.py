@@ -33,17 +33,19 @@ def calculate_rsi(closes, period=14):
     avg_gain = sum(gains[-period:]) / period
     avg_loss = sum(losses[-period:]) / period
     if avg_loss == 0:
-        return 100.0 if avg_gain > 0 else 50.0
+        return None
     rs = avg_gain / avg_loss
     return 100.0 - (100.0 / (1.0 + rs))
 
 
-def ema(values, span):
+def ema_series(values, span):
     alpha = 2.0 / (span + 1.0)
     result = values[0]
+    series = [result]
     for value in values[1:]:
         result = alpha * value + (1.0 - alpha) * result
-    return result
+        series.append(result)
+    return series
 
 
 def analyse_symbol(symbol):
@@ -52,25 +54,58 @@ def analyse_symbol(symbol):
         return {
             "symbol": symbol, "price": float(rows[-1][4]) if rows else None,
             "signal": "WAIT", "rsi": None, "trend": "Insufficient data",
-            "risk": "CAUTION", "reason": "Not enough candles",
+            "risk": "CAUTION", "setup_status": "WAIT",
+            "reason": "Not enough candles",
         }
 
     closes = [float(row[4]) for row in rows]
+    highs = [float(row[2]) for row in rows]
+    lows = [float(row[3]) for row in rows]
     volumes = [float(row[5]) for row in rows]
     current_rsi = calculate_rsi(closes)
-    ema9 = ema(closes, 9)
-    ema21 = ema(closes, 21)
+    ema9 = ema_series(closes, 9)
+    ema21 = ema_series(closes, 21)
+    macd_line = [
+        fast - slow
+        for fast, slow in zip(ema_series(closes, 12), ema_series(closes, 26))
+    ]
+    macd_signal = ema_series(macd_line, 9)
     average_volume = sum(volumes[-21:-1]) / len(volumes[-21:-1])
-    volume_ok = volumes[-1] >= average_volume if average_volume else False
-    trend_up = ema9 > ema21
-    momentum_ok = current_rsi is not None and 45 <= current_rsi <= 70
+    relative_volume = volumes[-1] / average_volume if average_volume > 0 else 0
+    volume_ok = relative_volume >= 1.2
+    trend_up = ema9[-1] > ema21[-1]
+    momentum_ok = current_rsi is not None and 50 <= current_rsi <= 70
+    macd_bullish = macd_line[-1] > macd_signal[-1]
+    true_ranges = []
+    for index, (high, low) in enumerate(zip(highs, lows)):
+        if index == 0:
+            true_ranges.append(high - low)
+        else:
+            previous_close = closes[index - 1]
+            true_ranges.append(max(
+                high - low,
+                abs(high - previous_close),
+                abs(low - previous_close),
+            ))
+    atr = sum(true_ranges[-14:]) / 14
+    atr_percent = atr / closes[-1] * 100 if closes[-1] > 0 else None
+    atr_ok = atr_percent is not None and 0.2 <= atr_percent <= 5
     one_candle_move = abs(closes[-1] / closes[-2] - 1.0) if closes[-2] else 1.0
-    risk_pass = volume_ok and one_candle_move < 0.06
-    signal = "BUY WATCH" if trend_up and momentum_ok and volume_ok and risk_pass else "WAIT"
+    candle_move_ok = one_candle_move < 0.06
+    risk_pass = atr_ok and candle_move_ok
+    setup_status = (
+        "PASS"
+        if trend_up and momentum_ok and volume_ok and macd_bullish and risk_pass
+        else "WAIT"
+    )
+    signal = "BUY WATCH" if setup_status == "PASS" else "WAIT"
     reason = "; ".join([
         "EMA trend up" if trend_up else "EMA trend not up",
-        f"RSI {current_rsi:.1f}" if current_rsi is not None else "RSI unavailable",
-        "volume above average" if volume_ok else "volume below average",
+        f"RSI {current_rsi:.1f} (50-70)" if current_rsi is not None else "RSI unavailable",
+        f"relative volume {relative_volume:.2f}x",
+        "MACD bullish" if macd_bullish else "MACD not bullish",
+        f"ATR {atr_percent:.2f}%" if atr_percent is not None else "ATR unavailable",
+        "single-candle move below 6%" if candle_move_ok else "single-candle move at least 6%",
     ])
     return {
         "symbol": symbol,
@@ -79,6 +114,7 @@ def analyse_symbol(symbol):
         "rsi": round(current_rsi, 2) if current_rsi is not None else None,
         "trend": "Bullish" if trend_up else "Not bullish",
         "risk": "PASS" if risk_pass else "CAUTION",
+        "setup_status": setup_status,
         "reason": reason,
     }
 
@@ -91,7 +127,8 @@ def main():
         except Exception as exc:
             results.append({
                 "symbol": symbol, "price": None, "signal": "ERROR", "rsi": None,
-                "trend": "Unknown", "risk": "UNKNOWN", "reason": str(exc)[:160],
+                "trend": "Unknown", "risk": "UNKNOWN", "setup_status": "WAIT",
+                "reason": str(exc)[:160],
             })
 
     output = {
