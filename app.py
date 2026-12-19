@@ -556,7 +556,7 @@ def analyse_symbol(symbol):
         price = float(df.close.iloc[-1]) if not df.empty else None
         return {
             "symbol": symbol, "price": price, "signal": "WAIT", "rsi": None,
-            "trend": "Insufficient data", "risk": "CAUTION",
+            "trend": "Insufficient data", "risk": "CAUTION", "setup_status": "WAIT",
             "reason": "Not enough candles",
         }
 
@@ -590,11 +590,12 @@ def analyse_symbol(symbol):
     one_candle_move = abs(float(last.close / df.close.iloc[-2] - 1))
     candle_move_ok = one_candle_move < 0.06
     risk = "PASS" if atr_ok and candle_move_ok else "CAUTION"
-    signal = (
-        "BUY WATCH"
-        if trend_up and momentum_ok and volume_ok and macd_bullish and risk == "PASS"
+    setup_status = (
+        "PASS"
+        if trend_up and momentum_ok and volume_ok and macd_bullish and atr_ok and candle_move_ok
         else "WAIT"
     )
+    signal = "BUY WATCH" if setup_status == "PASS" else "WAIT"
     reasons = [
         "EMA trend up" if trend_up else "EMA trend not up",
         f"RSI {last.rsi:.1f} (50-70)" if pd.notna(last.rsi) else "RSI unavailable",
@@ -610,6 +611,7 @@ def analyse_symbol(symbol):
         "rsi": float(last.rsi) if pd.notna(last.rsi) else None,
         "trend": "Bullish" if trend_up else "Not bullish",
         "risk": risk,
+        "setup_status": setup_status,
         "reason": "; ".join(reasons),
     }
 
@@ -1191,7 +1193,8 @@ if run_scan:
         except Exception as error:
             results.append({
                 "symbol": symbol, "price": None, "signal": "ERROR", "rsi": None,
-                "trend": "Unknown", "risk": "UNKNOWN", "reason": str(error)[:120],
+                "trend": "Unknown", "risk": "UNKNOWN", "setup_status": "WAIT",
+                "reason": str(error)[:120],
             })
         progress.progress((index + 1) / len(WATCHLIST))
         time.sleep(0.1)
@@ -1288,7 +1291,10 @@ if run_scan:
 
 if st.session_state.scan_history:
     st.subheader("Latest agent results")
-    st.dataframe(pd.DataFrame(st.session_state.scan_history), use_container_width=True, hide_index=True)
+    scan_results = pd.DataFrame(st.session_state.scan_history).rename(
+        columns={"setup_status": "Setup Status"}
+    )
+    st.dataframe(scan_results, use_container_width=True, hide_index=True)
     st.caption(f"Last scan: {st.session_state.last_scan}")
     st.subheader("Research signal log")
     if st.session_state.signals:
