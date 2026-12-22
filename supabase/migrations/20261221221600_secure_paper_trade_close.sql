@@ -1,9 +1,6 @@
+
 ALTER TABLE public.user_trade_history
     ADD COLUMN IF NOT EXISTS app_trade_id bigint;
-
-CREATE UNIQUE INDEX IF NOT EXISTS user_trade_history_user_app_trade_id_uidx
-    ON public.user_trade_history (user_id, app_trade_id)
-    WHERE app_trade_id IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION public.close_user_paper_trade(
     p_user_id uuid,
@@ -66,7 +63,8 @@ BEGIN
         RETURN 'ALREADY_CLOSED';
     END IF;
 
-    IF jsonb_typeof(v_account.open_positions) IS DISTINCT FROM 'array' THEN
+    IF jsonb_typeof(v_account.open_positions)
+       IS DISTINCT FROM 'array' THEN
         RETURN 'INVALID_ACCOUNT_STATE';
     END IF;
 
@@ -108,19 +106,26 @@ BEGIN
        OR v_quantity::text IN ('NaN', 'Infinity', '-Infinity')
        OR v_exit_price::text IN ('NaN', 'Infinity', '-Infinity')
        OR p_trade ->> 'status' IS DISTINCT FROM 'CLOSED'
-       OR p_trade ->> 'symbol' IS DISTINCT FROM COALESCE(v_position ->> 'symbol', '')
-       OR p_trade ->> 'side' IS DISTINCT FROM COALESCE(v_position ->> 'side', 'LONG')
-       OR NULLIF(p_trade ->> 'entry_price', '')::numeric IS DISTINCT FROM v_entry_price
-       OR NULLIF(p_trade ->> 'quantity', '')::numeric IS DISTINCT FROM v_quantity THEN
+       OR p_trade ->> 'symbol' IS DISTINCT FROM
+          COALESCE(v_position ->> 'symbol', '')
+       OR p_trade ->> 'side' IS DISTINCT FROM
+          COALESCE(v_position ->> 'side', 'LONG')
+       OR NULLIF(p_trade ->> 'entry_price', '')::numeric
+          IS DISTINCT FROM v_entry_price
+       OR NULLIF(p_trade ->> 'quantity', '')::numeric
+          IS DISTINCT FROM v_quantity THEN
         RETURN 'INVALID_TRADE';
     END IF;
 
     v_pnl := (v_exit_price - v_entry_price) * v_quantity;
+
     IF abs(v_payload_pnl - v_pnl) > 0.00000001 THEN
         RETURN 'INVALID_TRADE';
     END IF;
 
-    v_expected_cash := v_account.cash_balance + (v_exit_price * v_quantity);
+    v_expected_cash :=
+        v_account.cash_balance + (v_exit_price * v_quantity);
+
     SELECT COALESCE(
         jsonb_agg(item.value ORDER BY item.ordinality),
         '[]'::jsonb
@@ -128,7 +133,8 @@ BEGIN
     INTO v_expected_positions
     FROM jsonb_array_elements(v_account.open_positions)
          WITH ORDINALITY AS item(value, ordinality)
-    WHERE item.value ->> 'trade_id' <> p_app_trade_id::text;
+    WHERE item.value ->> 'trade_id'
+          IS DISTINCT FROM p_app_trade_id::text;
 
     SELECT COALESCE(
         array_agg(item.value ->> 'trade_id' ORDER BY item.ordinality),
