@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import pandas as pd
 import requests
 import streamlit as st
+from paper_trading import PaperTradingAdapter
 
 BASE_URL = "https://data-api.binance.vision"
 WATCHLIST = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"]
@@ -359,35 +360,15 @@ def persist_close_transaction(trade, new_open_positions, new_cash_balance, next_
     """Atomically save a close; on duplicate retry, reload DB truth instead of applying stale local state."""
     if supabase_client is None or not auth_user_id:
         return False
-    try:
-        payload = {
-            "symbol": str(trade.get("symbol", "")),
-            "side": str(trade.get("side", "LONG")),
-            "entry_price": float(trade.get("entry_price", 0)),
-            "exit_price": float(trade.get("exit_price", 0)),
-            "quantity": float(trade.get("quantity", 0)),
-            "pnl": float(trade.get("pnl_usdt", 0)),
-            "status": "CLOSED",
-            "exit_reason": str(trade.get("exit_reason", "")),
-            "opened_at": trade.get("opened_at"),
-            "closed_at": trade.get("closed_at"),
-        }
-        response = supabase_client.rpc("close_user_paper_trade", {
-            "p_user_id": auth_user_id,
-            "p_app_trade_id": int(trade.get("trade_id")),
-            "p_cash_balance": float(new_cash_balance),
-            "p_open_positions": new_open_positions,
-            "p_next_trade_id": int(next_trade_id),
-            "p_trade": payload,
-        }).execute()
-        result = response.data
-        if isinstance(result, list) and result:
-            result = result[0]
-        if result == "ALREADY_CLOSED":
-            return "ALREADY_CLOSED" if refresh_authoritative_account_state() else False
-        return result is True or result == "CLOSED"
-    except Exception:
-        return False
+    result = PaperTradingAdapter(supabase_client, auth_user_id).persist_close_transaction(
+        trade, new_open_positions, new_cash_balance, next_trade_id
+    )
+    if result in {"CLOSED", "ALREADY_CLOSED"}:
+        if not refresh_authoritative_account_state():
+            st.session_state.paper_account_loaded = False
+            st.session_state.supabase_history_loaded = False
+            st.rerun()
+    return result
 
 def close_paper_position_in_state(open_positions, closed_trades, cash_balance, trade_id, exit_price, exit_reason):
     """Shared, side-effect-limited paper close routine; caller decides whether to persist."""
@@ -475,9 +456,6 @@ def process_sl_tp_exits(prices):
             if not close_result:
                 st.error(f"{symbol}: exit was NOT applied because secure database save failed. Position remains open.")
                 continue
-            st.session_state.open_positions = new_open
-            st.session_state.closed_trades = new_closed
-            st.session_state.cash_balance = new_cash
             closed_now.append(f"{symbol}: {reason} ({closed_trade['pnl_usdt']:+.2f} USDT)")
         except Exception:
             st.error(f"{symbol}: exit could not be completed safely. Position remains open.")
@@ -1527,9 +1505,6 @@ if st.session_state.open_positions:
             st.success("This position was already closed and recorded. Account refreshed from the database.")
             st.rerun()
         if close_result:
-            st.session_state.open_positions = new_open
-            st.session_state.closed_trades = new_closed
-            st.session_state.cash_balance = new_cash
             st.success(f"Paper position closed and saved securely. P&L: {closed_trade['pnl_usdt']:+.2f} USDT")
             st.rerun()
         else:
