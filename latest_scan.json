@@ -1,69 +1,69 @@
 {
   "scanner": "GROKNEXA AI TRADER scheduled research scan",
-  "scanned_at": "2026-12-24 16:39:49 UTC",
+  "scanned_at": "2026-12-24 21:29:58 UTC",
   "interval": "15m",
   "mode": "RESEARCH_ONLY",
   "real_exchange_orders": false,
   "results": [
     {
       "symbol": "BTCUSDT",
-      "price": 49866.27,
+      "price": 48502.32,
       "signal": "WAIT",
-      "rsi": 70.77,
-      "trend": "Bullish",
+      "rsi": 20.66,
+      "trend": "Not bullish",
       "risk": "PASS",
       "setup_status": "WAIT",
-      "reason": "EMA trend up; RSI 70.8 (50-70); relative volume 0.42x; MACD bullish; ATR 0.81%; single-candle move below 6%"
+      "reason": "EMA trend not up; RSI 20.7 (50-70); relative volume 0.75x; MACD not bullish; ATR 0.56%; single-candle move below 6%"
     },
     {
       "symbol": "ETHUSDT",
-      "price": 1584.6,
+      "price": 1547.18,
       "signal": "WAIT",
-      "rsi": 58.74,
-      "trend": "Bullish",
+      "rsi": 28.92,
+      "trend": "Not bullish",
       "risk": "PASS",
       "setup_status": "WAIT",
-      "reason": "EMA trend up; RSI 58.7 (50-70); relative volume 0.19x; MACD bullish; ATR 0.84%; single-candle move below 6%"
+      "reason": "EMA trend not up; RSI 28.9 (50-70); relative volume 0.48x; MACD not bullish; ATR 0.60%; single-candle move below 6%"
     },
     {
       "symbol": "BNBUSDT",
-      "price": 469.4,
+      "price": 459.3,
       "signal": "WAIT",
-      "rsi": 62.66,
-      "trend": "Bullish",
+      "rsi": 24.46,
+      "trend": "Not bullish",
       "risk": "PASS",
       "setup_status": "WAIT",
-      "reason": "EMA trend up; RSI 62.7 (50-70); relative volume 0.81x; MACD bullish; ATR 0.59%; single-candle move below 6%"
+      "reason": "EMA trend not up; RSI 24.5 (50-70); relative volume 0.36x; MACD not bullish; ATR 0.44%; single-candle move below 6%"
     },
     {
       "symbol": "SOLUSDT",
-      "price": 61.61,
+      "price": 60.29,
       "signal": "WAIT",
-      "rsi": 63.7,
-      "trend": "Bullish",
+      "rsi": 28.78,
+      "trend": "Not bullish",
       "risk": "PASS",
       "setup_status": "WAIT",
-      "reason": "EMA trend up; RSI 63.7 (50-70); relative volume 0.24x; MACD bullish; ATR 0.82%; single-candle move below 6%"
+      "reason": "EMA trend not up; RSI 28.8 (50-70); relative volume 0.85x; MACD not bullish; ATR 0.57%; single-candle move below 6%"
     },
     {
       "symbol": "XRPUSDT",
-      "price": 0.8156,
+      "price": 0.7994,
       "signal": "WAIT",
-      "rsi": 73.92,
-      "trend": "Bullish",
+      "rsi": 24.71,
+      "trend": "Not bullish",
       "risk": "PASS",
       "setup_status": "WAIT",
-      "reason": "EMA trend up; RSI 73.9 (50-70); relative volume 0.23x; MACD bullish; ATR 1.05%; single-candle move below 6%"
+      "reason": "EMA trend not up; RSI 24.7 (50-70); relative volume 0.85x; MACD not bullish; ATR 0.65%; single-candle move below 6%"
     },
     {
       "symbol": "DOGEUSDT",
-      "price": 0.05099,
+      "price": 0.04955,
       "signal": "WAIT",
-      "rsi": 64.07,
-      "trend": "Bullish",
+      "rsi": 21.89,
+      "trend": "Not bullish",
       "risk": "PASS",
       "setup_status": "WAIT",
-      "reason": "EMA trend up; RSI 64.1 (50-70); relative volume 0.26x; MACD bullish; ATR 0.79%; single-candle move below 6%"
+      "reason": "EMA trend not up; RSI 21.9 (50-70); relative volume 0.74x; MACD not bullish; ATR 0.59%; single-candle move below 6%"
     }
   ]
 }
