@@ -107,6 +107,7 @@ defaults = {
     "daily_start_equity": None,
     "paper_account_loaded": False,
     "supabase_history_loaded": False,
+    "close_save_unconfirmed": False,
 }
 for key, value in defaults.items():
     if key not in st.session_state:
@@ -403,6 +404,13 @@ def persist_close_transaction(trade, new_open_positions, new_cash_balance, next_
             st.session_state.paper_account_loaded = False
             st.session_state.supabase_history_loaded = False
             st.rerun()
+    elif not result:
+        # A timeout may occur after the RPC committed. Reload DB truth before
+        # displaying or retrying a close, and block new auto entries this scan.
+        st.session_state.close_save_unconfirmed = True
+        if not refresh_authoritative_account_state():
+            st.session_state.paper_account_loaded = False
+            st.session_state.supabase_history_loaded = False
     return result
 
 def close_paper_position_in_state(open_positions, closed_trades, cash_balance, trade_id, exit_price, exit_reason):
@@ -489,7 +497,10 @@ def process_sl_tp_exits(prices):
                 st.info(f"{symbol}: this close was already recorded. Account refreshed from the database.")
                 st.rerun()
             if not close_result:
-                st.error(f"{symbol}: exit was NOT applied because secure database save failed. Position remains open.")
+                if st.session_state.close_save_unconfirmed:
+                    st.warning(f"{symbol}: close could not be confirmed. Account was rechecked against Supabase; do not retry until the position status is verified.")
+                    return closed_now
+                st.error(f"{symbol}: exit could not be saved. Position remains open.")
                 continue
             closed_now.append(f"{symbol}: {reason} ({closed_trade['pnl_usdt']:+.2f} USDT)")
         except Exception:
@@ -1182,6 +1193,7 @@ with right:
     st.caption("Scans six selected USDT spot pairs using 15-minute candles. BUY WATCH is a research signal, not a recommendation.")
 
 if run_scan:
+    st.session_state.close_save_unconfirmed = False
     # Bypass the 30-second market-data cache so SL/TP use a fresh ticker snapshot.
     try:
         get_ticker_data.clear()
@@ -1253,7 +1265,9 @@ if run_scan:
         )
         current_daily_pnl = current_daily_closed_pnl + current_daily_open_pnl
         initial_block_reason = (
-            "DAILY_RISK_STATE_UNAVAILABLE"
+            "CLOSE_SAVE_UNCONFIRMED"
+            if st.session_state.close_save_unconfirmed
+            else "DAILY_RISK_STATE_UNAVAILABLE"
             if not daily_risk_state_available
             else paper_trade_block_reason(
                 st.session_state.open_positions,
@@ -1261,7 +1275,9 @@ if run_scan:
                 daily_loss_limit,
             )
         )
-        if initial_block_reason == "DAILY_RISK_STATE_UNAVAILABLE":
+        if initial_block_reason == "CLOSE_SAVE_UNCONFIRMED":
+            status.warning("Auto paper trading blocked: a previous close could not be confirmed. Verify the account state before retrying.")
+        elif initial_block_reason == "DAILY_RISK_STATE_UNAVAILABLE":
             status.warning("Auto paper trading blocked: daily risk baseline could not be verified.")
         elif initial_block_reason == "DAILY_LOSS_LIMIT":
             status.warning("Auto test blocked: daily loss limit reached.")
@@ -1594,6 +1610,7 @@ if st.session_state.open_positions:
             exit_price,
             "MANUAL CLOSE",
         )
+        st.session_state.close_save_unconfirmed = False
         close_result = persist_close_transaction(
             closed_trade, new_open, new_cash, st.session_state.next_trade_id
         )
@@ -1604,7 +1621,10 @@ if st.session_state.open_positions:
             st.success(f"Paper position closed and saved securely. P&L: {closed_trade['pnl_usdt']:+.2f} USDT")
             st.rerun()
         else:
-            st.error("Close was not applied because the secure database transaction failed. Your position remains open; please retry later.")
+            if st.session_state.close_save_unconfirmed:
+                st.error("Close could not be confirmed. The account was rechecked against Supabase; verify the position status before trying again.")
+            else:
+                st.error("Close was not saved securely. Your position remains open; please retry later.")
 else:
     st.info("No open paper positions.")
 
