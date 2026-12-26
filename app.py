@@ -47,10 +47,17 @@ def friendly_api_error(error, service="Market data"):
 
 
 def database_error_category(error):
-    """Classify database connection failures for safe user-facing handling."""
-    if isinstance(error, requests.exceptions.Timeout):
+    """Classify requests/httpx database failures without exposing provider details."""
+    error_name = type(error).__name__
+    error_module = type(error).__module__.lower()
+    if isinstance(error, requests.exceptions.Timeout) or (
+        "httpx" in error_module and "timeout" in error_name.lower()
+    ):
         return "TIMEOUT"
-    if isinstance(error, (requests.exceptions.ConnectionError, ConnectionError)):
+    if isinstance(error, (requests.exceptions.ConnectionError, ConnectionError)) or (
+        "httpx" in error_module
+        and any(token in error_name.lower() for token in ("connect", "network"))
+    ):
         return "CONNECTION_ERROR"
     return "DATABASE_ERROR"
 
@@ -356,6 +363,34 @@ def refresh_authoritative_account_state():
         return False
 
 
+def load_or_create_daily_starting_equity(current_equity):
+    """Get the immutable UTC-day equity baseline from Supabase for this verified user."""
+    if supabase_client is None or not auth_user_id:
+        raise RuntimeError("Authenticated database is unavailable.")
+    risk_date = datetime.now(timezone.utc).date().isoformat()
+    response = supabase_client.rpc(
+        "get_or_create_daily_risk_state",
+        {
+            "p_user_id": str(auth_user_id),
+            "p_risk_date": risk_date,
+            "p_starting_equity": round(float(current_equity), 8),
+        },
+    ).execute()
+    value = response.data
+    if isinstance(value, list):
+        if not value:
+            raise ValueError("Daily risk RPC returned no baseline.")
+        value = value[0]
+    if isinstance(value, dict):
+        value = value.get("get_or_create_daily_risk_state", value.get("starting_equity"))
+    baseline = float(value)
+    if baseline < 0:
+        raise ValueError("Daily risk RPC returned an invalid baseline.")
+    st.session_state.daily_date = risk_date
+    st.session_state.daily_start_equity = baseline
+    return baseline
+
+
 def persist_close_transaction(trade, new_open_positions, new_cash_balance, next_trade_id):
     """Atomically save a close; on duplicate retry, reload DB truth instead of applying stale local state."""
     if supabase_client is None or not auth_user_id:
@@ -630,9 +665,14 @@ realized_pnl = sum(t["pnl_usdt"] for t in st.session_state.closed_trades)
 equity = st.session_state.cash_balance + open_market_value
 
 today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-if st.session_state.daily_date != today_utc:
-    st.session_state.daily_date = today_utc
-    st.session_state.daily_start_equity = equity
+daily_risk_state_available = True
+daily_risk_state_error = None
+try:
+    daily_start_equity = load_or_create_daily_starting_equity(equity)
+except Exception as error:
+    daily_risk_state_available = False
+    daily_risk_state_error = friendly_database_error(error)
+    daily_start_equity = None
 
 daily_closed_pnl = sum(
     t["pnl_usdt"] for t in st.session_state.closed_trades
@@ -643,10 +683,10 @@ daily_open_pnl = sum(
     for p in st.session_state.open_positions
 )
 daily_pnl = daily_closed_pnl + daily_open_pnl
-daily_loss_limit = float(st.session_state.daily_start_equity or STARTING_BALANCE) * (
+daily_loss_limit = float(daily_start_equity or 0.0) * (
     DAILY_LOSS_LIMIT_PERCENT / 100.0
 )
-daily_loss_locked = is_daily_loss_locked(daily_pnl, daily_loss_limit)
+daily_loss_locked = daily_risk_state_available and is_daily_loss_locked(daily_pnl, daily_loss_limit)
 
 col1, col2, col3, col4 = st.columns(4)
 col1.metric("Watchlist", f"{len(current_prices)} pairs")
@@ -710,7 +750,10 @@ safe3.metric("Daily P&L", f"${daily_pnl:+,.2f}")
 safe4.metric("Max open positions", str(MAX_OPEN_POSITIONS))
 safe5.metric("Auto mode", "ON" if st.session_state.auto_trading_enabled else "OFF")
 
-if daily_loss_locked:
+if not daily_risk_state_available:
+    st.error("DAILY RISK BASELINE UNAVAILABLE — new paper trades are locked until the database check succeeds.")
+    st.caption(daily_risk_state_error or "Daily risk state could not be verified.")
+elif daily_loss_locked:
     st.error("DAILY LOSS LIMIT REACHED — all new paper trades are locked until the next UTC day.")
 else:
     st.success("Safety checks active. Real exchange orders are disabled.")
@@ -1158,8 +1201,8 @@ if run_scan:
                 st.info("SL/TP check complete: no open position reached its exit price in this scan.")
         else:
             st.warning("Fresh ticker prices unavailable; SL/TP check was skipped safely.")
-    except Exception as price_error:
-        st.warning(f"Fresh price check failed; no automatic exits were processed: {price_error}")
+    except Exception:
+        st.warning("Fresh price check failed; no automatic exits were processed. Please retry the scan.")
 
     results = []
     progress = st.progress(0)
@@ -1196,13 +1239,30 @@ if run_scan:
             p["quantity"] * current_prices.get(p["symbol"], p["mark_price"])
             for p in st.session_state.open_positions
         )
-        current_daily_pnl = daily_closed_pnl + daily_open_pnl
-        initial_block_reason = paper_trade_block_reason(
-            st.session_state.open_positions,
-            current_daily_pnl,
-            daily_loss_limit,
+        # Recalculate after SL/TP processing; a close may have changed realized P&L
+        # and the authoritative account state during this same Run Scan action.
+        current_daily_closed_pnl = sum(
+            float(t.get("pnl_usdt") or 0)
+            for t in st.session_state.closed_trades
+            if str(t.get("closed_at", "")).startswith(today_utc)
         )
-        if initial_block_reason == "DAILY_LOSS_LIMIT":
+        current_daily_open_pnl = sum(
+            (current_prices.get(p["symbol"], p["mark_price"]) - p["entry_price"]) * p["quantity"]
+            for p in st.session_state.open_positions
+        )
+        current_daily_pnl = current_daily_closed_pnl + current_daily_open_pnl
+        initial_block_reason = (
+            "DAILY_RISK_STATE_UNAVAILABLE"
+            if not daily_risk_state_available
+            else paper_trade_block_reason(
+                st.session_state.open_positions,
+                current_daily_pnl,
+                daily_loss_limit,
+            )
+        )
+        if initial_block_reason == "DAILY_RISK_STATE_UNAVAILABLE":
+            status.warning("Auto paper trading blocked: daily risk baseline could not be verified.")
+        elif initial_block_reason == "DAILY_LOSS_LIMIT":
             status.warning("Auto test blocked: daily loss limit reached.")
         elif initial_block_reason == "MAX_OPEN_POSITIONS":
             status.warning("Auto test blocked: maximum open positions reached.")
@@ -1210,11 +1270,14 @@ if run_scan:
             for item in results:
                 if item["signal"] != "BUY WATCH" or item["symbol"] not in current_prices:
                     continue
-                if paper_trade_block_reason(
-                    st.session_state.open_positions,
-                    current_daily_pnl,
-                    daily_loss_limit,
-                ) is not None:
+                if (
+                    not daily_risk_state_available
+                    or paper_trade_block_reason(
+                        st.session_state.open_positions,
+                        current_daily_pnl,
+                        daily_loss_limit,
+                    ) is not None
+                ):
                     break
                 if any(p["symbol"] == item["symbol"] for p in st.session_state.open_positions):
                     continue
@@ -1251,15 +1314,24 @@ if run_scan:
                 )
 
         auto_save_failed = bool(auto_opened and not save_paper_account_state())
+        auto_state_refreshed = False
         if auto_save_failed:
             st.session_state.cash_balance = auto_before_cash
             st.session_state.open_positions = auto_before_positions
             st.session_state.next_trade_id = auto_before_next_id
+            # A timeout can happen after the database committed the upsert.
+            # Reload the user's DB state after rollback so we do not display stale state.
+            auto_state_refreshed = refresh_authoritative_account_state()
             auto_opened = []
 
     if st.session_state.auto_trading_enabled:
         if auto_save_failed:
-            status.error("Auto trades were rolled back because the secure database save failed.")
+            if auto_state_refreshed:
+                status.error("Auto trade save could not be confirmed. The account was reloaded from Supabase to show the authoritative state.")
+            else:
+                status.error("Auto trade save could not be confirmed and the account refresh failed. Trading is paused; refresh the app before retrying.")
+        elif not daily_risk_state_available:
+            status.warning("Scan completed, but auto paper trading stayed locked because the daily risk baseline could not be verified.")
         elif auto_opened:
             status.success("Scan completed. Auto paper trades opened and saved: " + ", ".join(auto_opened))
         else:
@@ -1312,12 +1384,18 @@ else:
 
     if submit_trade:
         entry = current_prices.get(selected_symbol)
-        trade_block_reason = paper_trade_block_reason(
-            st.session_state.open_positions,
-            daily_pnl,
-            daily_loss_limit,
+        trade_block_reason = (
+            "DAILY_RISK_STATE_UNAVAILABLE"
+            if not daily_risk_state_available
+            else paper_trade_block_reason(
+                st.session_state.open_positions,
+                daily_pnl,
+                daily_loss_limit,
+            )
         )
-        if trade_block_reason == "DAILY_LOSS_LIMIT":
+        if trade_block_reason == "DAILY_RISK_STATE_UNAVAILABLE":
+            st.error("Daily risk baseline could not be verified. New paper trades are locked until the database check succeeds.")
+        elif trade_block_reason == "DAILY_LOSS_LIMIT":
             st.error("Daily loss limit reached. New paper trades are locked until the next UTC day.")
         elif trade_block_reason == "MAX_OPEN_POSITIONS":
             st.error(f"Maximum limit reached: only {MAX_OPEN_POSITIONS} open paper positions are allowed.")
@@ -1366,7 +1444,11 @@ else:
                     st.session_state.cash_balance = previous_cash
                     st.session_state.open_positions = previous_positions
                     st.session_state.next_trade_id = previous_next_id
-                    st.error("Position was not opened because the secure database save failed. No trade was applied.")
+                    refreshed_after_open_failure = refresh_authoritative_account_state()
+                    if refreshed_after_open_failure:
+                        st.error("Position save could not be confirmed. Account state was reloaded from Supabase; check open positions before retrying.")
+                    else:
+                        st.error("Position save could not be confirmed and account refresh failed. Trading is paused; refresh the app before retrying.")
 
 
 # Safe SL/TP test lab: simulates exits on a copy and never changes real positions.
