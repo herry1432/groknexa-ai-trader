@@ -1211,11 +1211,12 @@ if run_scan:
         status.write(f"Scanner + risk checker: {symbol}")
         try:
             results.append(analyse_symbol(symbol))
-        except Exception as error:
+        except Exception:
+            # Keep provider/database exception details out of the user-facing scan log.
             results.append({
                 "symbol": symbol, "price": None, "signal": "ERROR", "rsi": None,
                 "trend": "Unknown", "risk": "UNKNOWN", "setup_status": "WAIT",
-                "reason": str(error)[:120],
+                "reason": "Market analysis failed. Please retry the scan.",
             })
         progress.progress((index + 1) / len(WATCHLIST))
         time.sleep(0.1)
@@ -1495,8 +1496,8 @@ if st.session_state.open_positions:
                     "cash_after": result[2],
                     "trade_id": test_position_id,
                 }
-            except Exception as error:
-                st.session_state["sl_tp_functional_error"] = str(error)
+            except Exception:
+                st.session_state["sl_tp_functional_error"] = "The simulated close test failed. Please retry."
     with test_col2:
         if st.button("Run Take Profit close test", use_container_width=True):
             try:
@@ -1517,8 +1518,8 @@ if st.session_state.open_positions:
                     "cash_after": result[2],
                     "trade_id": test_position_id,
                 }
-            except Exception as error:
-                st.session_state["sl_tp_functional_error"] = str(error)
+            except Exception:
+                st.session_state["sl_tp_functional_error"] = "The simulated close test failed. Please retry."
 
     test_result = st.session_state.get("sl_tp_functional_result")
     if test_result and test_result.get("trade_id") == test_position_id:
@@ -1571,7 +1572,20 @@ if st.session_state.open_positions:
         close_trade = st.form_submit_button("Close selected paper position")
     if close_trade:
         position = next(p for p in st.session_state.open_positions if p["trade_id"] == selected_trade_id)
-        exit_price = current_prices.get(position["symbol"], position["mark_price"])
+        # Manual closes must use a fresh public ticker price, not the 30-second cache.
+        try:
+            fresh_price_data = request_json(
+                f"{BASE_URL}/api/v3/ticker/price",
+                params={"symbol": position["symbol"]},
+                timeout=10,
+            )
+            exit_price = float(fresh_price_data.get("price", 0))
+            if exit_price <= 0:
+                raise ValueError("Invalid fresh ticker price.")
+            current_prices[position["symbol"]] = exit_price
+        except Exception as price_error:
+            st.error(friendly_api_error(price_error, "Fresh close price"))
+            st.stop()
         new_open, new_closed, new_cash, closed_trade = close_paper_position_in_state(
             st.session_state.open_positions,
             st.session_state.closed_trades,
