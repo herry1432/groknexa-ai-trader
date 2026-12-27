@@ -1,4 +1,4 @@
-"""Pure, database-free auto paper-trade execution logic."""
+"""Safe, database-free auto paper-trade execution."""
 
 import math
 
@@ -18,7 +18,6 @@ def execute_auto_entries(
     take_profit_percent=4.0,
     opened_at="",
 ):
-    """Return a new simulated account state without mutating inputs or using a DB."""
     cash = float(cash_balance)
     equity = float(current_equity)
     trade_id = int(next_trade_id)
@@ -31,6 +30,7 @@ def execute_auto_entries(
             continue
 
         symbol = str(item.get("symbol", "")).strip()
+
         if not symbol:
             skipped.append({"symbol": symbol, "reason": "INVALID_SYMBOL"})
             continue
@@ -72,9 +72,7 @@ def execute_auto_entries(
             skipped.append({"symbol": symbol, "reason": "INVALID_SIZE"})
             continue
 
-        quantity_by_risk = risk_budget / risk_per_unit
-        quantity_by_cash = cash / entry
-        quantity = min(quantity_by_risk, quantity_by_cash)
+        quantity = min(risk_budget / risk_per_unit, cash / entry)
         notional = quantity * entry
 
         if (
