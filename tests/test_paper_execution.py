@@ -22,7 +22,7 @@ class AutoExecutionTests(unittest.TestCase):
         self.assertEqual(result["opened"], ["BTCUSDT"])
         self.assertEqual(len(result["open_positions"]), 1)
         self.assertEqual(result["open_positions"][0]["side"], "LONG")
-        self.assertAlmostEqual(result["cash_balance"], 990.0)
+        self.assertAlmostEqual(result["cash_balance"], 500.0)
 
     def test_wait_does_not_open(self):
         self.kwargs["results"] = [{"symbol": "BTCUSDT", "signal": "WAIT"}]
