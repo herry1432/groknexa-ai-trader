@@ -6,6 +6,7 @@ import pandas as pd
 import requests
 import streamlit as st
 from paper_trading import PaperTradingAdapter
+from paper_execution import execute_auto_entries
 
 BASE_URL = "https://data-api.binance.vision"
 WATCHLIST = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT"]
@@ -1284,51 +1285,28 @@ if run_scan:
         elif initial_block_reason == "MAX_OPEN_POSITIONS":
             status.warning("Auto test blocked: maximum open positions reached.")
         else:
-            for item in results:
-                if item["signal"] != "BUY WATCH" or item["symbol"] not in current_prices:
-                    continue
-                if (
-                    not daily_risk_state_available
-                    or paper_trade_block_reason(
-                        st.session_state.open_positions,
-                        current_daily_pnl,
-                        daily_loss_limit,
-                    ) is not None
-                ):
-                    break
-                if any(p["symbol"] == item["symbol"] for p in st.session_state.open_positions):
-                    continue
-                entry = current_prices[item["symbol"]]
-                risk_budget = current_equity * (MAX_RISK_PER_TRADE_PERCENT / 100.0)
-                stop_price = entry * (1 - AUTO_STOP_LOSS_PERCENT / 100.0)
-                target_price = entry * (1 + AUTO_TAKE_PROFIT_PERCENT / 100.0)
-                quantity_by_risk = risk_budget / (entry - stop_price)
-                quantity_by_cash = st.session_state.cash_balance / entry
-                quantity = min(quantity_by_risk, quantity_by_cash)
-                notional = quantity * entry
-                if quantity <= 0 or notional < 1:
-                    continue
-                trade = {
-                    "trade_id": st.session_state.next_trade_id,
-                    "symbol": item["symbol"],
-                    "side": "LONG",
-                    "entry_price": entry,
-                    "mark_price": entry,
-                    "quantity": quantity,
-                    "notional_usdt": notional,
-                    "stop_loss": stop_price,
-                    "take_profit": target_price,
-                    "risk_budget_usdt": risk_budget,
-                    "opened_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                }
-                st.session_state.cash_balance -= notional
-                st.session_state.open_positions.append(trade)
-                st.session_state.next_trade_id += 1
-                auto_opened.append(item["symbol"])
-                current_equity = st.session_state.cash_balance + sum(
-                    p["quantity"] * current_prices.get(p["symbol"], p["mark_price"])
-                    for p in st.session_state.open_positions
-                )
+            execution_result = execute_auto_entries(
+                results=results,
+                current_prices=current_prices,
+                cash_balance=st.session_state.cash_balance,
+                open_positions=st.session_state.open_positions,
+                next_trade_id=st.session_state.next_trade_id,
+                current_equity=current_equity,
+                daily_pnl=current_daily_pnl,
+                daily_loss_limit=daily_loss_limit,
+                max_positions=MAX_OPEN_POSITIONS,
+                risk_percent=MAX_RISK_PER_TRADE_PERCENT,
+                stop_loss_percent=AUTO_STOP_LOSS_PERCENT,
+                take_profit_percent=AUTO_TAKE_PROFIT_PERCENT,
+                opened_at=datetime.now(timezone.utc).strftime(
+                    "%Y-%m-%d %H:%M:%S UTC"
+                ),
+            )
+
+            st.session_state.cash_balance = execution_result["cash_balance"]
+            st.session_state.open_positions = execution_result["open_positions"]
+            st.session_state.next_trade_id = execution_result["next_trade_id"]
+            auto_opened = execution_result["opened"]
 
         auto_save_failed = bool(auto_opened and not save_paper_account_state())
         auto_state_refreshed = False
