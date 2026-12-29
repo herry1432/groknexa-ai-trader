@@ -84,16 +84,54 @@ def request_json(url, params=None, timeout=15):
 st.set_page_config(page_title="GROKNEXA AI TRADER", page_icon="📈", layout="wide")
 st.markdown("""
 <style>
-.stApp {background: radial-gradient(circle at top left, #14251f 0, #080d12 42%, #07090d 100%); color:#e8eef5;}
-[data-testid="stMetric"] {background:#111a20; border:1px solid #26363c; padding:14px; border-radius:12px;}
-.agent {background:#111a20; border:1px solid #26363c; border-radius:12px; padding:14px; min-height:112px;}
-.agent h4 {margin:0 0 8px 0; color:#a7f3b0;}
-.small {color:#9aaab5; font-size:0.85rem;}
+:root {
+  --gx-bg: #070b14;
+  --gx-panel: rgba(15, 23, 42, .88);
+  --gx-border: rgba(88, 166, 255, .20);
+  --gx-blue: #38bdf8;
+  --gx-green: #34d399;
+  --gx-muted: #94a3b8;
+}
+.stApp {
+  background: radial-gradient(ellipse at 12% 0%, rgba(14, 116, 190, .20), transparent 34%),
+              radial-gradient(ellipse at 92% 8%, rgba(16, 185, 129, .10), transparent 30%),
+              linear-gradient(145deg, #070b14 0%, #0a1020 52%, #080d17 100%);
+  color: #e7eefb;
+}
+[data-testid="stHeader"] {background: rgba(7, 11, 20, .72);}
+[data-testid="stMetric"] {
+  background: linear-gradient(145deg, rgba(19, 32, 54, .96), rgba(11, 19, 34, .96));
+  border: 1px solid var(--gx-border); border-radius: 15px;
+  padding: 16px 17px; box-shadow: 0 8px 26px rgba(0,0,0,.18);
+}
+[data-testid="stMetricLabel"] {color: #9fb1c9 !important; font-weight: 600;}
+[data-testid="stMetricValue"] {color: #f1f7ff !important; font-weight: 750;}
+[data-testid="stMetricDelta"] {font-weight: 650;}
+.agent {
+  background: linear-gradient(145deg, rgba(18, 32, 53, .98), rgba(10, 18, 32, .98));
+  border: 1px solid var(--gx-border); border-radius: 15px;
+  padding: 17px; min-height: 118px; box-shadow: 0 8px 24px rgba(0,0,0,.16);
+}
+.agent h4 {margin: 0 0 9px 0; color: #67e8f9; font-size: .94rem; letter-spacing: .04em;}
+.small {color: var(--gx-muted); font-size: .85rem; line-height: 1.5;}
+.stButton > button {
+  border: 1px solid rgba(56,189,248,.42); border-radius: 11px;
+  background: linear-gradient(110deg, rgba(14,116,190,.22), rgba(16,185,129,.14));
+  color: #eaf6ff; font-weight: 650; transition: .18s ease;
+}
+.stButton > button:hover {border-color: #38bdf8; color: white; box-shadow: 0 0 18px rgba(56,189,248,.14);}
+[data-testid="stDataFrame"] {border: 1px solid var(--gx-border); border-radius: 12px; overflow: hidden;}
+hr {border-color: rgba(148,163,184,.16);}
+h1, h2, h3 {letter-spacing: -.025em;}
+@media (max-width: 640px) {
+  [data-testid="stMetric"] {padding: 11px; border-radius: 12px;}
+  .agent {min-height: 104px; padding: 13px;}
+}
 </style>
 """, unsafe_allow_html=True)
 
-st.title("🟢 GROKNEXA AI TRADER")
-st.caption("Multi-agent crypto research dashboard · PAPER TRADING ONLY · Individual account login · No exchange account or API key required")
+st.title("📊 GROKNEXA AI TRADER")
+st.caption("PRO ANALYTICS · Multi-agent crypto research · PAPER TRADING ONLY · Individual account login · No exchange account or API key required")
 
 defaults = {
     "scan_history": [],
